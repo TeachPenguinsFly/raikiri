@@ -2,6 +2,8 @@
 
 #include <gtest/gtest.h>
 
+#include <limits>
+
 namespace raikiri {
 namespace {
 
@@ -39,6 +41,15 @@ TEST(Instrument, QtyConversionExact) {
     ASSERT_TRUE(lots.has_value());
     EXPECT_EQ(lots->raw, 250);
     EXPECT_EQ(base.lots_to_qty(*lots).raw, parse_decimal_e9("0.25")->raw);
+}
+
+// a touch of 67.9 billion pepe in lots of one is past the e9 scale: the size reads as unknown and nothing aborts
+TEST(Instrument, SizePastTheE9ScaleIsUnknown) {
+    auto base = btc_perp_base();
+    base.lot_size = *parse_decimal_e9("1");
+    EXPECT_TRUE(base.lots_to_qty(QtyLots::from_raw(67'918'957'776)).is_undef());
+    EXPECT_EQ(base.lots_to_qty(QtyLots::from_raw(9'000'000'000)).raw, 9'000'000'000'000'000'000);
+    EXPECT_TRUE(base.ticks_to_price(PriceTicks::from_raw(std::numeric_limits<std::int64_t>::max())).is_undef());
 }
 
 TEST(Instrument, UndefRejected) {

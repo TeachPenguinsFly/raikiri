@@ -31,14 +31,18 @@ FixedE9 InstrumentBase::ticks_to_price(PriceTicks ticks) const noexcept {
     if (ticks.is_undef()) {
         return FixedE9::undef();
     }
-    return FixedE9::from_raw(detail::checked_mul(ticks.raw, tick_size.raw));
+    std::int64_t out{};
+    return __builtin_mul_overflow(ticks.raw, tick_size.raw, &out) ? FixedE9::undef() : FixedE9::from_raw(out);
 }
 
 FixedE9 InstrumentBase::lots_to_qty(QtyLots lots) const noexcept {
     if (lots.is_undef()) {
         return FixedE9::undef();
     }
-    return FixedE9::from_raw(detail::checked_mul(lots.raw, lot_size.raw));
+    // a venue's touch can hold more than the e9 scale carries (tens of billions of pepe): that size is unknown, not
+    // a reason to stop the reader
+    std::int64_t out{};
+    return __builtin_mul_overflow(lots.raw, lot_size.raw, &out) ? FixedE9::undef() : FixedE9::from_raw(out);
 }
 
 bool validate(const InstrumentBase& base) noexcept {
