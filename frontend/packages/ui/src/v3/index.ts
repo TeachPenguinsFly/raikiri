@@ -1,6 +1,7 @@
 export * from './book'
 export * from './candles'
 export * from './coin'
+export * from './commands'
 export * from './dash'
 export * from './dock'
 export * from './format'

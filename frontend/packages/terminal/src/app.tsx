@@ -2,12 +2,13 @@ import { StrictMode, useEffect, useRef, useState, type ReactNode } from 'react'
 import { createRoot } from 'react-dom/client'
 import { BrowserRouter, Link, Navigate, Outlet, Route, Routes, useLocation } from 'react-router'
 import { cn, ExchangeIcon, venueLabel, type AppModule } from '@raikiri/ui'
-import { Frame, Glyph, Problem, type NavItem } from '@raikiri/ui/v3'
+import { Frame, Glyph, Problem, type NavSection } from '@raikiri/ui/v3'
 import { api } from './api/client'
 import { useQuery } from './lib/query'
 import { Login } from './routes/Login'
 
 const k_health_refresh_ms = 5_000
+const k_icon: Record<string, string> = { '/': 'candles', '/options': 'chart', '/settings': 'tools' }
 
 export interface AppOptions {
   modules: readonly AppModule[]
@@ -126,13 +127,16 @@ export function Shell({ modules }: { modules: readonly AppModule[]; brand?: Reac
   const hidden =
     health.state !== 'loading' &&
     modules.some((m) => !shown.includes(m) && (pathname === m.path || pathname.startsWith(`${m.path}/`)))
-  const nav: NavItem[] = shown.map((m) => ({
-    to: m.path,
+  // each screen is a section of its own, its icon the module's
+  const sections: NavSection[] = shown.map((m) => ({
+    key: m.path,
     label: m.label,
-    ...(m.path === '/' && { match: /^\/$/ }),
+    icon: m.icon ?? k_icon[m.path] ?? 'layers',
+    hotkey: m.label[0] ?? '',
+    items: [{ to: m.path, label: m.label, ...(m.path === '/' && { match: /^\/$/ }) }],
   }))
   return (
-    <Frame nav={nav} right={<Feeds health={health} />}>
+    <Frame sections={sections} right={<Feeds health={health} />}>
       {unreachable ? (
         <Problem
           page
