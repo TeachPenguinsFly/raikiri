@@ -137,6 +137,15 @@ struct OwnedOrder {
     std::string ts{};
 };
 
+// written before the order goes out, so an order the backend took always has an owner here; the key is the one
+// the backend dedupes on
+struct OrderIntent {
+    std::string key{};
+    std::string state{}; // replacing, pending, placed or void
+    OwnedOrder order{};
+    std::optional<std::string> replaces{};
+};
+
 struct OwnedParent {
     std::string id{};
     std::string client_id{};
@@ -172,6 +181,7 @@ struct LedgerRecord {
     std::optional<OwnedParent> parent{};
     std::optional<OwnedFill> fill{};
     std::optional<IdemRecord> idem{};
+    std::optional<OrderIntent> intent{};
 };
 
 class LedgerLog {

@@ -42,7 +42,7 @@ public:
 class MemoryLedger final : public LedgerLog {
 public:
     bool append(const LedgerRecord& record) override {
-        if (fail) {
+        if (fail || (refuse && refuse(record))) {
             return false;
         }
         records.push_back(record);
@@ -57,6 +57,7 @@ public:
 
     std::vector<LedgerRecord> records;
     bool fail{false};
+    std::function<bool(const LedgerRecord&)> refuse;
 };
 
 class MemoryAudit final : public AuditSink {

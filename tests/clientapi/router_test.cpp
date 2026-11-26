@@ -48,7 +48,12 @@ struct Rig {
                book,
                instruments,
                wall,
-               [this](std::chrono::milliseconds) { ++sleeps; },
+               [this](std::chrono::milliseconds) {
+                   ++sleeps;
+                   if (on_sleep) {
+                       on_sleep();
+                   }
+               },
                {.wait = std::chrono::milliseconds{100}, .poll = std::chrono::milliseconds{50}}},
           feed{backend, book, hub, instruments, wall},
           router{auth,
@@ -131,6 +136,7 @@ struct Rig {
     StreamHub hub;
     InstrumentDirectory instruments;
     int sleeps{0};
+    std::function<void()> on_sleep;
     ClientDesk desk;
     PrivateFeed feed;
     ApiRouter router;
@@ -628,6 +634,160 @@ TEST(Amend, ShrinkingBelowWhatFilledPlacesNothing) {
     EXPECT_EQ(sent.response.status, 202);
     EXPECT_NE(sent.response.body.find("\"status\":\"canceled\""), std::string::npos);
     EXPECT_EQ(rig.backend.placed.size(), 1U);
+}
+
+constexpr std::string_view
+    k_buy = R"({"account":"binance","instrument_id":"1","side":"buy","order_type":"limit","price":"100","qty":"1"})";
+constexpr std::uint64_t k_day_ns = 86'400ULL * 1'000'000'000ULL;
+
+OrderRow booked(std::string id, std::string qty = "1") {
+    return {.client_order_id = std::move(id),
+            .instrument_id = "1",
+            .side = "buy",
+            .order_type = "limit",
+            .tif = "gtc",
+            .price = "100.0",
+            .qty = std::move(qty),
+            .status = "accepted",
+            .book = "client:acme"};
+}
+
+OwnedOrder asked(const Rig& rig, std::string price) {
+    return {.client_id = "acme",
+            .instrument_id = "1",
+            .side = "buy",
+            .order_type = "limit",
+            .tif = "gtc",
+            .price = std::move(price),
+            .qty = "1",
+            .ts = std::to_string(rig.now_ns.load())};
+}
+
+struct Reborn {
+    explicit Reborn(Rig& rig)
+        : book{rig.ledger, k_day_ns}, desk{rig.backend, book, rig.instruments, rig.wall, [](auto) {}} {
+        book.load(rig.now_ns.load());
+    }
+
+    ClientBook book;
+    ClientDesk desk;
+};
+
+TEST(Intent, AFailedIntentWriteSendsNothing) {
+    Rig rig;
+    rig.ledger.refuse = [](const LedgerRecord& record) { return record.intent.has_value(); };
+    const auto sent = rig.call("POST", "/api/v1/orders", k_buy);
+    EXPECT_EQ(sent.response.status, 503);
+    EXPECT_TRUE(has_code(sent.response, "ledger-unavailable"));
+    EXPECT_TRUE(rig.backend.placed.empty());
+    EXPECT_TRUE(rig.book.pending_of("acme").empty());
+}
+
+TEST(Intent, ACrashBeforeThePlaceLeavesAnIntentThatLapses) {
+    Rig rig;
+    ASSERT_TRUE(rig.book.record_intent({.key = "acme:k1", .state = "pending", .order = asked(rig, "100")}));
+    Reborn after{rig};
+    const auto key = full_key();
+    ASSERT_TRUE(after.desk.orders(key, {}).has_value());
+    EXPECT_EQ(after.book.pending_of("acme").size(), 1U);
+    rig.now_ns += 61ULL * 1'000'000'000ULL;
+    ASSERT_TRUE(after.desk.orders(key, {}).has_value());
+    EXPECT_TRUE(after.book.pending_of("acme").empty());
+    EXPECT_EQ(after.book.find_intent("acme:k1")->state, "void");
+    EXPECT_TRUE(rig.backend.placed.empty());
+}
+
+TEST(Intent, ACrashAfterThePlaceFindsTheOrderInTheClientsBook) {
+    Rig rig;
+    rig.ledger.refuse = [](const LedgerRecord& record) {
+        return record.intent.has_value() && record.intent->state == "placed";
+    };
+    const auto id = rig.place();
+    // the line naming the id is lost, but this process still knows it
+    EXPECT_TRUE(rig.book.find_order(id).has_value());
+    rig.backend.order_list.push_back(booked(id));
+    Reborn after{rig};
+    EXPECT_FALSE(after.book.find_order(id).has_value());
+    const auto row = after.desk.order(full_key(), id);
+    ASSERT_TRUE(row.has_value()) << row.error().code;
+    EXPECT_EQ(row->client_id, "acme");
+    EXPECT_EQ(rig.backend.last_order_book, "client:acme");
+    EXPECT_TRUE(after.book.find_order(id).has_value());
+}
+
+TEST(Intent, AnOrderWhoseAnswerWasLostCanBeReadAndCanceled) {
+    Rig rig;
+    rig.keys.add(full_key("other", "globex"));
+    rig.backend.place_failure = BackendError{.failure = BackendFailure::NoAnswer};
+    EXPECT_EQ(rig.call("POST", "/api/v1/orders", k_buy).response.status, 504);
+    rig.backend.place_failure.reset();
+    rig.backend.order_list.push_back(booked("555", "2"));
+    EXPECT_EQ(rig.call("GET", "/api/v1/orders/555").response.status, 404);
+    EXPECT_EQ(rig.book.pending_of("acme").size(), 1U);
+    rig.backend.order_list.push_back(booked("556"));
+    EXPECT_EQ(rig.call("GET", "/api/v1/orders/556", {}, "other").response.status, 404);
+    EXPECT_EQ(rig.call("GET", "/api/v1/orders/556").response.status, 200);
+    EXPECT_TRUE(rig.book.pending_of("acme").empty());
+    EXPECT_EQ(rig.call("DELETE", "/api/v1/orders/556").response.status, 202);
+    EXPECT_EQ(rig.backend.canceled, std::vector<std::string>{"556"});
+    EXPECT_EQ(rig.call("GET", "/api/v1/orders/555").response.status, 404);
+}
+
+TEST(Amend, TwoAmendsOfOneOrderPlaceOneReplacement) {
+    Rig rig;
+    rig.backend.close_on_cancel = false;
+    const auto id = rig.place();
+    rig.backend.rows[id] = OrderRow{.client_order_id = id, .qty = "1", .status = "accepted"};
+    std::optional<Rig::Sent> second;
+    // the second request lands while the first waits for its cancel
+    rig.on_sleep = [&] {
+        if (!second.has_value()) {
+            second = rig.call("POST", "/api/v1/orders/" + id + "/amend", R"({"price":"102"})", "ak1", "amend-key-b");
+            rig.backend.rows[id].status = "canceled";
+        }
+    };
+    const auto first = rig.call("POST", "/api/v1/orders/" + id + "/amend", R"({"price":"101"})", "ak1", "amend-key-a");
+    EXPECT_EQ(first.response.status, 202) << first.response.body;
+    ASSERT_TRUE(second.has_value());
+    EXPECT_EQ(second->response.status, 409);
+    EXPECT_TRUE(has_code(second->response, "amend-in-progress"));
+    ASSERT_EQ(rig.backend.placed.size(), 2U);
+    EXPECT_EQ(rig.backend.keys_seen[1], "acme:replace:" + id);
+    const auto third = rig.call("POST", "/api/v1/orders/" + id + "/amend", R"({"price":"103"})", "ak1", "amend-key-c");
+    EXPECT_TRUE(has_code(third.response, "already-amended"));
+    EXPECT_EQ(rig.backend.placed.size(), 2U);
+}
+
+TEST(Amend, AMarkLeftByARestartBeforeThePlaceLetsTheAmendGoOn) {
+    Rig rig;
+    const auto id = rig.place();
+    rig.backend.rows[id] = OrderRow{.client_order_id = id, .qty = "1", .status = "accepted"};
+    ASSERT_TRUE(rig.book.record_intent(
+        {.key = "acme:replace:" + id, .state = "replacing", .order = {.client_id = "acme"}, .replaces = id}));
+    Reborn after{rig};
+    const auto placed = after.desk.amend(full_key(), id, {.price = "101"});
+    ASSERT_TRUE(placed.has_value()) << placed.error().code;
+    EXPECT_EQ(placed->replaces, id);
+    ASSERT_EQ(rig.backend.placed.size(), 2U);
+    EXPECT_EQ(rig.backend.keys_seen[1], "acme:replace:" + id);
+}
+
+TEST(Amend, AReplacementSentBeforeARestartIsFoundNotSentAgain) {
+    Rig rig;
+    const auto id = rig.place();
+    rig.backend.rows[id] = OrderRow{.client_order_id = id, .qty = "1", .status = "canceled"};
+    ASSERT_TRUE(rig.book.record_intent(
+        {.key = "acme:replace:" + id, .state = "pending", .order = asked(rig, "101"), .replaces = id}));
+    auto replacement = booked("777");
+    replacement.price = "101";
+    rig.backend.order_list.push_back(replacement);
+    Reborn after{rig};
+    const auto again = after.desk.amend(full_key(), id, {.price = "102"});
+    ASSERT_FALSE(again.has_value());
+    EXPECT_EQ(again.error().code, "already-amended");
+    EXPECT_EQ(again.error().detail, "777");
+    EXPECT_EQ(rig.backend.placed.size(), 1U);
+    EXPECT_TRUE(after.desk.order(full_key(), "777").has_value());
 }
 
 TEST(Bodies, AMisspeltFieldIsRefusedNotIgnored) {

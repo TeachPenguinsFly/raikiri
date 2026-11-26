@@ -82,8 +82,8 @@ public:
     [[nodiscard]] Outcome<PlaceResult>
     place(const ApiKey& key, const NewOrder& order, std::string_view idempotency_key);
     [[nodiscard]] Outcome<CancelResult> cancel(const ApiKey& key, const std::string& id);
-    [[nodiscard]] Outcome<PlaceResult>
-    amend(const ApiKey& key, const std::string& id, const AmendOrder& change, std::string_view idempotency_key);
+    // one at a time per order; a second one meanwhile is refused, not queued
+    [[nodiscard]] Outcome<PlaceResult> amend(const ApiKey& key, const std::string& id, const AmendOrder& change);
     [[nodiscard]] Outcome<CancelAllResult>
     cancel_all(const ApiKey& key, std::string_view account, std::string_view instrument_id);
 
@@ -114,7 +114,9 @@ public:
 private:
     // once per client, then remembered; admind answers a repeat as already open
     [[nodiscard]] Outcome<void> ensure_book(const ApiKey& key);
-    [[nodiscard]] Outcome<OwnedOrder> owned_order(const ApiKey& key, const std::string& id) const;
+    [[nodiscard]] Outcome<OwnedOrder> owned_order(const ApiKey& key, const std::string& id);
+    // an intent whose answer was lost is named from the client's book on the backend
+    void resolve_pending(const ApiKey& key);
     [[nodiscard]] Outcome<OwnedParent> owned_parent(const ApiKey& key, const std::string& id) const;
     [[nodiscard]] Outcome<InstrumentRow> tradable(const ApiKey& key, const NewOrder& order);
     [[nodiscard]] Outcome<PlaceResult> submit(const ApiKey& key,
@@ -122,6 +124,7 @@ private:
                                               const InstrumentRow& listing,
                                               std::string_view upstream_key,
                                               std::optional<std::string> replaces);
+    [[nodiscard]] Outcome<PlaceResult> replace(const ApiKey& key, const std::string& id, const AmendOrder& change);
     [[nodiscard]] Outcome<ParentRow> checked_parent(const OwnedParent& owned);
     [[nodiscard]] OrderRow decorated(OrderRow row, const OwnedOrder& owned) const;
 
@@ -133,6 +136,9 @@ private:
     AmendPolicy amend_;
     std::mutex books_mutex_;
     std::set<std::string> books_open_;
+    std::mutex resolve_mutex_;
+    std::mutex amend_mutex_;
+    std::set<std::string> amending_;
 };
 
 } // namespace raikiri::clientapi

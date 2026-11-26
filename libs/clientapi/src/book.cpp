@@ -80,6 +80,9 @@ void ClientBook::load(std::uint64_t now_ns) {
         if (record.idem.has_value()) {
             apply_idem(*record.idem, now_ns);
         }
+        if (record.intent.has_value()) {
+            apply_intent(*record.intent);
+        }
     });
 }
 
@@ -89,6 +92,18 @@ void ClientBook::apply_order(const OwnedOrder& order) {
 
 void ClientBook::apply_parent(const OwnedParent& parent) {
     parents_.insert_or_assign(parent.id, parent);
+}
+
+void ClientBook::apply_intent(const OrderIntent& intent) {
+    if (intent.state == "placed") {
+        apply_order(intent.order);
+    }
+    if (intent.state == "pending") {
+        pending_.insert(intent.key);
+    } else {
+        pending_.erase(intent.key);
+    }
+    intents_.insert_or_assign(intent.key, intent);
 }
 
 void ClientBook::apply_idem(const IdemRecord& record, std::uint64_t now_ns) {
@@ -160,6 +175,43 @@ std::optional<OwnedOrder> ClientBook::find_order(const std::string& id) const {
     const std::scoped_lock lock{mutex_};
     const auto found = orders_.find(id);
     return found == orders_.end() ? std::nullopt : std::optional<OwnedOrder>{found->second};
+}
+
+bool ClientBook::record_intent(const OrderIntent& intent) {
+    const std::scoped_lock lock{mutex_};
+    const auto found = intents_.find(intent.key);
+    auto before = found == intents_.end() ? std::nullopt : std::optional<OrderIntent>{found->second};
+    apply_intent(intent);
+    if (log_->append({.intent = intent})) {
+        return true;
+    }
+    if (intent.state != "placed") {
+        if (before.has_value()) {
+            apply_intent(*before);
+        } else {
+            intents_.erase(intent.key);
+            pending_.erase(intent.key);
+        }
+    }
+    return false;
+}
+
+std::optional<OrderIntent> ClientBook::find_intent(const std::string& key) const {
+    const std::scoped_lock lock{mutex_};
+    const auto found = intents_.find(key);
+    return found == intents_.end() ? std::nullopt : std::optional<OrderIntent>{found->second};
+}
+
+std::vector<OrderIntent> ClientBook::pending_of(const std::string& client_id) const {
+    const std::scoped_lock lock{mutex_};
+    std::vector<OrderIntent> out;
+    for (const auto& key : pending_) {
+        if (const auto& intent = intents_.at(key); intent.order.client_id == client_id) {
+            out.push_back(intent);
+        }
+    }
+    std::ranges::sort(out, {}, [](const OrderIntent& intent) { return digits_of(intent.order.ts); });
+    return out;
 }
 
 void ClientBook::note_event(const OrderEventRow& event) {

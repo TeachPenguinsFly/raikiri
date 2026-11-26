@@ -705,7 +705,7 @@ ApiRouter::Reply ApiRouter::amend_order(Call& call) {
     if (!internal::from_body(change, call.request.body)) {
         return std::unexpected(bad_body("expected price and qty"));
     }
-    const auto placed = desk_->amend(call.key, std::string{call.args[0]}, change, call.request.idempotency_key);
+    const auto placed = desk_->amend(call.key, std::string{call.args[0]}, change);
     if (!placed.has_value()) {
         return std::unexpected(placed.error());
     }

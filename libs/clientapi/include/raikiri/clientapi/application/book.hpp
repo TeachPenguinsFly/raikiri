@@ -40,6 +40,11 @@ public:
     void close_parent(const std::string& id);
 
     [[nodiscard]] std::optional<OwnedOrder> find_order(const std::string& id) const;
+
+    // a placed intent owns its order even when the write fails; any other state is undone then
+    [[nodiscard]] bool record_intent(const OrderIntent& intent);
+    [[nodiscard]] std::optional<OrderIntent> find_intent(const std::string& key) const;
+    [[nodiscard]] std::vector<OrderIntent> pending_of(const std::string& client_id) const;
     void note_event(const OrderEventRow& event);
     [[nodiscard]] std::optional<LiveOrder> live_order(const std::string& id) const;
     [[nodiscard]] std::optional<OwnedParent> find_parent(const std::string& id) const;
@@ -70,6 +75,7 @@ private:
 
     void apply_order(const OwnedOrder& order);
     void apply_parent(const OwnedParent& parent);
+    void apply_intent(const OrderIntent& intent);
     [[nodiscard]] bool apply_fill(const OwnedFill& fill);
     void apply_idem(const IdemRecord& record, std::uint64_t now_ns);
     [[nodiscard]] PositionRow row_of(const std::string& client_id, const Held& held) const;
@@ -78,6 +84,8 @@ private:
     mutable std::mutex mutex_;
     std::unordered_map<std::string, OwnedOrder> orders_;
     std::unordered_map<std::string, LiveOrder> live_;
+    std::unordered_map<std::string, OrderIntent> intents_;
+    std::set<std::string> pending_;
     std::map<std::string, OwnedParent> parents_;
     std::set<std::pair<std::string, std::string>> booked_;
     std::unordered_map<std::string, std::vector<FillRow>> fills_;

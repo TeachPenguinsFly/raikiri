@@ -514,7 +514,8 @@ paths:
         Not a venue-side modify: the backend's desk has none. The new order has a new id and loses queue position, and
         nothing rests between the two steps. `qty` is the new total and counts what already filled. If the cancel is
         not confirmed in 2 seconds the answer is 409 `amend-unconfirmed` and nothing new was placed. If what filled
-        already covers `qty`, the answer has `status: canceled` and no new order.
+        already covers `qty`, the answer has `status: canceled` and no new order. An order is replaced once: a second
+        amend while one is under way is 409 `amend-in-progress`, and one after it is 409 `already-amended`.
       parameters:
         - { $ref: "#/components/parameters/IdempotencyKey" }
       requestBody:
@@ -769,6 +770,8 @@ components:
             - cancel-refused
             - not-amendable
             - amend-unconfirmed
+            - amend-in-progress
+            - already-amended
             - order-closed
             - algo-child
             - algo-refused

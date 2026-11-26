@@ -3,6 +3,7 @@
 #include <raikiri/domain/refusal_codes.hpp>
 
 #include <algorithm>
+#include <charconv>
 
 namespace raikiri::clientapi {
 
@@ -10,6 +11,9 @@ namespace {
 
 constexpr std::uint64_t k_listing_ttl_ns = 300ULL * 1'000'000'000ULL;
 constexpr int k_order_scan_pages = 8;
+constexpr std::uint64_t k_intent_slack_ns = 5ULL * 1'000'000'000ULL;
+// the backend lists an order once its persister has it; an intent it still has not shown by then was never sent
+constexpr std::uint64_t k_intent_window_ns = 60ULL * 1'000'000'000ULL;
 
 Refusal not_found(std::string_view what, std::string_view id) {
     return {.status = 404,
@@ -28,6 +32,22 @@ Refusal algo_lost(std::string_view id) {
             .title = "the execution service no longer knows this algo",
             .detail = std::string{"parent "} + std::string{id} +
                       " did not survive a restart of strategyd; its children are ordinary orders and fills"};
+}
+
+Refusal ledger_refusal() {
+    return {.status = 503,
+            .code = "ledger-unavailable",
+            .title = "cannot record this order durably, so it was not sent",
+            .retry_after_s = 1};
+}
+
+bool same_decimal(const std::optional<std::string>& a, const std::optional<std::string>& b) {
+    if (!a.has_value() || !b.has_value()) {
+        return a.has_value() == b.has_value();
+    }
+    const auto x = parse_decimal_e9(*a);
+    const auto y = parse_decimal_e9(*b);
+    return x.has_value() && y.has_value() ? x->raw == y->raw : *a == *b;
 }
 
 bool key_sees(const ApiKey& key, const OwnedOrder& order) {
@@ -163,27 +183,70 @@ Outcome<PlaceResult> ClientDesk::submit(const ApiKey& key,
         return std::unexpected(ready.error());
     }
     sent.book = book_name_of(key);
+    OrderIntent intent{.key = std::string{upstream_key},
+                       .state = "pending",
+                       .order = {.client_id = key.client_id,
+                                 .key_id = key.id,
+                                 .account = listing.account,
+                                 .symbol = listing.local_symbol,
+                                 .instrument_id = order.instrument_id,
+                                 .side = order.side,
+                                 .order_type = order.order_type,
+                                 .tif = order.tif,
+                                 .price = order.price,
+                                 .qty = order.qty,
+                                 .post_only = order.post_only,
+                                 .reduce_only = order.reduce_only,
+                                 .ts = std::to_string(wall_().ns)},
+                       .replaces = replaces};
+    if (!book_->record_intent(intent)) {
+        return std::unexpected(ledger_refusal());
+    }
     const auto id = backend_->place_order(sent, upstream_key);
     if (!id.has_value()) {
+        // an unanswered call stays pending until the book on the backend says what became of it
+        if (id.error().failure != BackendFailure::NoAnswer) {
+            intent.state = "void";
+            (void)book_->record_intent(intent);
+        }
         return std::unexpected(refusal_of(id.error(), "order-refused"));
     }
-    const OwnedOrder owned{.id = *id,
-                           .client_id = key.client_id,
-                           .key_id = key.id,
-                           .account = listing.account,
-                           .symbol = listing.local_symbol,
-                           .instrument_id = order.instrument_id,
-                           .side = order.side,
-                           .order_type = order.order_type,
-                           .tif = order.tif,
-                           .price = order.price,
-                           .qty = order.qty,
-                           .post_only = order.post_only,
-                           .reduce_only = order.reduce_only,
-                           .ts = std::to_string(wall_().ns)};
-    // the order is out; losing this line loses the tag but must not report the order as refused
-    (void)book_->record_order(owned);
+    intent.state = "placed";
+    intent.order.id = *id;
+    // the order is out; a lost line leaves the pending one, which the next read resolves
+    (void)book_->record_intent(intent);
     return PlaceResult{.client_order_id = *id, .client_id = key.client_id, .replaces = std::move(replaces)};
+}
+
+void ClientDesk::resolve_pending(const ApiKey& key) {
+    const std::scoped_lock lock{resolve_mutex_};
+    const auto now = wall_().ns;
+    for (auto intent : book_->pending_of(key.client_id)) {
+        std::uint64_t at = 0;
+        std::from_chars(intent.order.ts.data(), intent.order.ts.data() + intent.order.ts.size(), at);
+        OrderQuery query{.instrument_id = intent.order.instrument_id,
+                         .since = std::to_string(at - std::min(at, k_intent_slack_ns)),
+                         .limit = 500,
+                         .book = book_name_of(key)};
+        const auto rows = backend_->orders(query);
+        if (!rows.has_value()) {
+            return;
+        }
+        const auto taken = std::ranges::find_if(rows->items, [&](const OrderRow& row) {
+            return !book_->find_order(row.client_order_id).has_value() && row.side == intent.order.side &&
+                   row.order_type == intent.order.order_type && row.tif == intent.order.tif &&
+                   same_decimal(row.price, intent.order.price) && same_decimal(row.qty, intent.order.qty);
+        });
+        if (taken != rows->items.end()) {
+            intent.state = "placed";
+            intent.order.id = taken->client_order_id;
+        } else if (now > at + k_intent_window_ns) {
+            intent.state = "void";
+        } else {
+            continue;
+        }
+        (void)book_->record_intent(intent);
+    }
 }
 
 Outcome<PlaceResult> ClientDesk::place(const ApiKey& key, const NewOrder& order, std::string_view idempotency_key) {
@@ -194,8 +257,12 @@ Outcome<PlaceResult> ClientDesk::place(const ApiKey& key, const NewOrder& order,
     return submit(key, order, *listing, key.client_id + ":" + std::string{idempotency_key}, std::nullopt);
 }
 
-Outcome<OwnedOrder> ClientDesk::owned_order(const ApiKey& key, const std::string& id) const {
+Outcome<OwnedOrder> ClientDesk::owned_order(const ApiKey& key, const std::string& id) {
     auto owned = book_->find_order(id);
+    if (!owned.has_value() && !book_->pending_of(key.client_id).empty()) {
+        resolve_pending(key);
+        owned = book_->find_order(id);
+    }
     // another client's order and no order at all answer the same
     if (!owned.has_value() || !key_sees(key, *owned)) {
         return std::unexpected(not_found("order", id));
@@ -221,10 +288,23 @@ Outcome<CancelResult> ClientDesk::cancel(const ApiKey& key, const std::string& i
     return CancelResult{.client_order_id = id};
 }
 
-Outcome<PlaceResult> ClientDesk::amend(const ApiKey& key,
-                                       const std::string& id,
-                                       const AmendOrder& change,
-                                       std::string_view idempotency_key) {
+Outcome<PlaceResult> ClientDesk::amend(const ApiKey& key, const std::string& id, const AmendOrder& change) {
+    {
+        const std::scoped_lock lock{amend_mutex_};
+        if (!amending_.insert(id).second) {
+            return std::unexpected(Refusal{.status = 409,
+                                           .code = "amend-in-progress",
+                                           .title = "another amend of this order is under way",
+                                           .detail = id});
+        }
+    }
+    auto result = replace(key, id, change);
+    const std::scoped_lock lock{amend_mutex_};
+    amending_.erase(id);
+    return result;
+}
+
+Outcome<PlaceResult> ClientDesk::replace(const ApiKey& key, const std::string& id, const AmendOrder& change) {
     const auto owned = owned_order(key, id);
     if (!owned.has_value()) {
         return std::unexpected(owned.error());
@@ -252,8 +332,41 @@ Outcome<PlaceResult> ClientDesk::amend(const ApiKey& key,
     if (!listing.has_value()) {
         return std::unexpected(listing.error());
     }
+    // one replacement per order, under a key of its own, so neither a second amend nor a restart places two
+    const auto replacement = key.client_id + ":replace:" + id;
+    if (auto held = book_->find_intent(replacement); held.has_value()) {
+        if (held->state == "pending") {
+            resolve_pending(key);
+            held = book_->find_intent(replacement);
+        }
+        if (held->state == "placed") {
+            return std::unexpected(Refusal{.status = 409,
+                                           .code = "already-amended",
+                                           .title = "this order was replaced already",
+                                           .detail = held->order.id});
+        }
+        if (held->state == "pending") {
+            return std::unexpected(Refusal{.status = 409,
+                                           .code = "amend-unconfirmed",
+                                           .title = "a replacement was sent and its outcome is not known yet",
+                                           .detail = id});
+        }
+        // a mark left by a restart: nothing went out under it, so this amend goes on from the cancel
+    }
+    OrderIntent mark{.key = replacement,
+                     .state = "replacing",
+                     .order = {.client_id = key.client_id, .key_id = key.id, .ts = std::to_string(wall_().ns)},
+                     .replaces = id};
+    if (!book_->record_intent(mark)) {
+        return std::unexpected(ledger_refusal());
+    }
+    const auto unmark = [&] {
+        mark.state = "void";
+        (void)book_->record_intent(mark);
+    };
     const auto canceled = backend_->cancel_order(id);
     if (!canceled.has_value()) {
+        unmark();
         return std::unexpected(refusal_of(canceled.error(), "cancel-refused"));
     }
     // the backend cancels and places but does not modify, so the new order waits until the old one cannot fill;
@@ -279,12 +392,14 @@ Outcome<PlaceResult> ClientDesk::amend(const ApiKey& key,
         waited += amend_.poll;
     }
     if (!closed_as.has_value()) {
+        unmark();
         return std::unexpected(Refusal{.status = 409,
                                        .code = "amend-unconfirmed",
                                        .title = "the cancel was sent but not confirmed in time; nothing new was placed",
                                        .detail = id});
     }
     if (*closed_as != "canceled") {
+        unmark();
         return std::unexpected(Refusal{.status = 409,
                                        .code = "order-closed",
                                        .title = "the order closed before it could be amended",
@@ -296,11 +411,12 @@ Outcome<PlaceResult> ClientDesk::amend(const ApiKey& key,
                                                                                 : 0;
     const auto remaining_raw = new_qty->raw - filled_raw;
     if (remaining_raw <= 0) {
+        unmark();
         return PlaceResult{.client_order_id = id, .status = "canceled", .client_id = key.client_id};
     }
     char buf[40];
     next.qty = std::string{format_e9(FixedE9::from_raw(remaining_raw), buf, sizeof(buf))};
-    return submit(key, next, *listing, key.client_id + ":" + std::string{idempotency_key} + ":amend", id);
+    return submit(key, next, *listing, replacement, id);
 }
 
 Outcome<CancelAllResult>
@@ -390,6 +506,7 @@ Outcome<Page<OrderRow>> ClientDesk::orders(const ApiKey& key, const OrderQuery& 
     if (!query.account.empty() && !allows_account(key, query.account)) {
         return std::unexpected(scope_refusal("account " + query.account));
     }
+    resolve_pending(key);
     Page<OrderRow> page;
     auto scan = query;
     scan.book = book_name_of(key);
