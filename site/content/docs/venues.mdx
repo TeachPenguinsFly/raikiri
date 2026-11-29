@@ -1,0 +1,77 @@
+---
+title: Supported venues
+description: Every venue raikiri connects to, its markets, and how orders and fills travel.
+---
+
+
+43 venues. Spot on 29, perpetual futures on 40, dated futures on 1 and options on 6. Order entry on 24 of them,
+over the venue's WebSocket trade API on 8.
+
+## Trading and market data
+
+<Venues filter="trading" />
+
+## Market data only
+
+<Venues filter="data" />
+
+## What each venue supports
+
+Generated from `libs/exec/src/caps.cpp` by `scripts/venue_table.py`.
+
+| Venue | Custody | Markets | Order entry | WS orders | Private stream | Funding ledger |
+| :-- | :-: | :-- | :-- | :-: | :-- | :-: |
+| `apex` | DEX | perp | REST | – | AuthSubscribe | – |
+| `arcus` | DEX | perp | market data only | – | – | – |
+| `aster` | DEX | spot · perp | REST | – | ListenKey | ✓ |
+| `backpack` | CEX | spot · perp | market data only | – | – | – |
+| `binance` | CEX | spot · perp · options | REST + WS | ✓ | ListenKey | ✓ |
+| `bingx` | CEX | spot · perp | REST | – | ListenKey | ✓ |
+| `bitfinex` | CEX | spot · perp | REST | – | AuthSubscribe | – |
+| `bitget` | CEX | spot · perp | REST + WS | ✓ | AuthSubscribe | ✓ |
+| `bithumb` | CEX | spot | market data only | – | – | – |
+| `bitstamp` | CEX | spot · perp | market data only | – | – | – |
+| `bitunix` | CEX | spot · perp | REST | – | – | – |
+| `blofin` | CEX | perp | REST | – | AuthSubscribe | – |
+| `bullish` | CEX | spot · perp | market data only | – | – | – |
+| `bybit` | CEX | spot · perp · options | REST + WS | ✓ | AuthSubscribe | ✓ |
+| `coinbase` | CEX | spot | REST | – | AuthSubscribe | – |
+| `cryptocom` | CEX | spot · perp | market data only | – | – | – |
+| `deribit` | CEX | spot · perp · futures · options | REST | – | AuthSubscribe | ✓ |
+| `derive` | DEX | perp · options | market data only | – | – | – |
+| `dydx` | DEX | perp | market data only | – | – | – |
+| `edgex` | DEX | spot · perp | REST | – | AuthSubscribe | – |
+| `extended` | DEX | perp | market data only | – | – | – |
+| `gate` | CEX | spot · perp · options | REST + WS | ✓ | AuthSubscribe | ✓ |
+| `grvt` | DEX | perp | market data only | – | – | – |
+| `htx` | CEX | spot · perp | REST | – | AuthSubscribe | ✓ |
+| `hyperliquid` | DEX | spot · perp | REST + WS | ✓ | AuthSubscribe | ✓ |
+| `kraken` | CEX | spot · perp | REST | – | AuthSubscribe | – |
+| `kucoin` | CEX | spot · perp | REST + WS | ✓ | ListenKey | ✓ |
+| `lbank` | CEX | spot · perp | market data only, no perp order API | – | – | – |
+| `lighter` | DEX | spot · perp | REST + WS | ✓ | AuthSubscribe | – |
+| `mexc` | CEX | spot · perp | REST | – | AuthSubscribe | ✓ |
+| `nado` | DEX | perp | market data only | – | – | – |
+| `okx` | CEX | spot · perp · options | REST + WS | ✓ | AuthSubscribe | ✓ |
+| `ondoperps` | DEX | perp | market data only | – | – | – |
+| `ostium` | DEX | perp | market data only | – | – | – |
+| `pacifica` | DEX | perp | market data only | – | – | – |
+| `paradex` | DEX | perp | market data only | – | – | – |
+| `phemex` | CEX | spot · perp | REST | – | AuthSubscribe | – |
+| `polymarketperps` | DEX | perp | market data only | – | – | – |
+| `toobit` | CEX | spot · perp | REST | – | ListenKey | – |
+| `upbit` | CEX | spot | market data only | – | – | – |
+| `vest` | DEX | perp | market data only | – | – | – |
+| `weex` | CEX | spot · perp | REST | – | AuthSubscribe | ✓ |
+| `xt` | CEX | spot · perp | REST | – | ListenKey | ✓ |
+
+| Column | Meaning |
+| :-- | :-- |
+| Custody | CEX if the venue holds your coins, DEX if a contract does |
+| Order entry | market data only: the adapter sends no orders. `grvt` needs an EIP-712 signer that is not written yet; `cryptocom`'s order path is not written yet; `lbank` publishes no perp order API |
+| WS orders | create, cancel and amend go over the venue's WebSocket trade API while that socket is logged in, and over REST otherwise. No adapter uses FIX yet |
+| Private stream | `ListenKey` gets a token over REST and puts it in the URL; `AuthSubscribe` signs a frame on an open socket; `–` means fills arrive through the reconciliation pull |
+| Funding ledger | the adapter reads the funding the venue actually charged. Without it, funding PnL is not tracked |
+
+Not every order path has run against a real account yet, and the table does not record which have. Start each new
+venue with the smallest size it allows.

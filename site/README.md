@@ -1,13 +1,13 @@
 # raikiri docs site
 
-The documentation site, built with [Starlight](https://starlight.astro.build).
+The documentation site, built with [Fumadocs](https://fumadocs.dev) on Next.js and exported as static HTML.
 
 ```sh
 cd site
 npm ci
-npm run dev       # http://localhost:4321/raikiri/
-npm run build     # static site in dist/
+npm run dev       # http://localhost:3000/raikiri
+npm run build     # static site in out/
 ```
 
-Pages live in `src/content/docs`, the sidebar in `astro.config.mjs`, colours in `src/styles/theme.css`. The venue grid
-reads `src/venues.json`, generated from the venue table in the project README.
+Pages live in `content/docs` with `meta.json` files for the sidebar, the landing page in `app/(home)/page.tsx`, colours
+in `app/global.css`. The venue grid reads `lib/venues.json`, generated from the venue table in the project README.

@@ -1,0 +1,53 @@
+@import 'tailwindcss';
+@import 'fumadocs-ui/css/black.css';
+@import 'fumadocs-ui/css/preset.css';
+
+@source '../node_modules/fumadocs-ui/dist/**/*.js';
+
+@theme {
+  --font-sans: var(--font-sans), ui-sans-serif, system-ui, sans-serif;
+  --font-mono: var(--font-mono), ui-monospace, 'SF Mono', monospace;
+  --color-rk-sky: #38bdf8;
+  --color-rk-green: #2fd3a6;
+  --color-rk-red: #f2557d;
+  --color-rk-amber: #e7b24f;
+}
+
+:root {
+  --color-fd-primary: hsl(199, 89%, 40%);
+  --color-fd-primary-foreground: hsl(0, 0%, 100%);
+}
+
+.dark {
+  --color-fd-background: #0b0b0e;
+  --color-fd-card: #111115;
+  --color-fd-popover: #111115;
+  --color-fd-muted: #141418;
+  --color-fd-secondary: #17171c;
+  --color-fd-accent: #1a1a20;
+  --color-fd-border: hsla(240, 6%, 60%, 0.14);
+  --color-fd-muted-foreground: #8b8b97;
+  --color-fd-primary: #38bdf8;
+  --color-fd-primary-foreground: #04131c;
+  --color-fd-ring: #38bdf8;
+}
+
+html {
+  scrollbar-gutter: stable;
+}
+
+html > body[data-scroll-locked] {
+  margin-right: 0px !important;
+  --removed-body-scroll-bar-size: 0px !important;
+}
+
+/* numbers in tables line up */
+.prose td {
+  font-variant-numeric: tabular-nums;
+}
+
+.prose h1,
+.prose h2,
+.prose h3 {
+  letter-spacing: -0.015em;
+}

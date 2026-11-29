@@ -34,7 +34,7 @@ jobs:
       - run: npm run build
       - uses: actions/upload-pages-artifact@v3
         with:
-          path: site/dist
+          path: site/out
 
   deploy:
     if: github.event_name == 'workflow_dispatch'
