@@ -1,0 +1,98 @@
+---
+import { Image } from 'astro:assets';
+import type { ImageMetadata } from 'astro';
+import venues from '../venues.json';
+
+interface Props {
+	filter?: 'trading' | 'data' | 'all';
+	compact?: boolean;
+}
+const { filter = 'all', compact = false } = Astro.props;
+const logos = import.meta.glob<{ default: ImageMetadata }>('../assets/venues/*', { eager: true });
+const logo = (file: string) => logos[`../assets/venues/${file}`]?.default;
+const list = venues.filter((v) => filter === 'all' || (filter === 'trading' ? v.trading : !v.trading));
+---
+
+<ul class:list={['venues not-content', { compact }]}>
+	{
+		list.map((v) => (
+			<li>
+				{logo(v.file) && <Image src={logo(v.file)!} alt="" width={28} height={28} />}
+				<span class="name">{v.name}</span>
+				{!compact && (
+					<span class="markets">
+						{v.markets.map((m) => (
+							<span class:list={['tag', m]}>{m}</span>
+						))}
+					</span>
+				)}
+			</li>
+		))
+	}
+</ul>
+
+<style>
+	.venues {
+		list-style: none;
+		padding: 0;
+		margin: 1.25rem 0 2rem;
+		display: grid;
+		grid-template-columns: repeat(auto-fill, minmax(10.5rem, 1fr));
+		gap: 0.5rem;
+	}
+	.venues.compact {
+		grid-template-columns: repeat(auto-fill, minmax(8.5rem, 1fr));
+	}
+	li {
+		display: grid;
+		grid-template-columns: 28px 1fr;
+		grid-template-rows: auto auto;
+		column-gap: 0.6rem;
+		align-items: center;
+		padding: 0.6rem 0.75rem;
+		border: 1px solid var(--sl-color-hairline-light);
+		border-radius: 0.6rem;
+		background: var(--sl-color-black);
+	}
+	.compact li {
+		grid-template-rows: auto;
+		padding: 0.45rem 0.6rem;
+	}
+	img {
+		grid-row: span 2;
+		border-radius: 6px;
+	}
+	.compact img {
+		grid-row: auto;
+	}
+	.name {
+		font-weight: 600;
+		font-size: 0.9rem;
+		color: var(--sl-color-white);
+	}
+	.markets {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 0.25rem;
+	}
+	.tag {
+		font-family: var(--sl-font-mono);
+		font-size: 0.65rem;
+		padding: 0 0.35rem;
+		border-radius: 0.25rem;
+		background: var(--sl-color-gray-5);
+		color: var(--sl-color-gray-2);
+	}
+	.tag.perp {
+		color: var(--rk-sky);
+	}
+	.tag.options {
+		color: var(--rk-amber);
+	}
+	.tag.futures {
+		color: var(--rk-red);
+	}
+	.tag.spot {
+		color: var(--rk-green);
+	}
+</style>

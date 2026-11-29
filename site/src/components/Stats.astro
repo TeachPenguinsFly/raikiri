@@ -1,0 +1,50 @@
+---
+interface Props {
+	items: { value: string; label: string }[];
+}
+const { items } = Astro.props;
+---
+
+<div class="stats not-content">
+	{
+		items.map((s) => (
+			<div class="stat">
+				<span class="value">{s.value}</span>
+				<span class="label">{s.label}</span>
+			</div>
+		))
+	}
+</div>
+
+<style>
+	.stats {
+		display: grid;
+		grid-template-columns: repeat(auto-fit, minmax(9.5rem, 1fr));
+		gap: 1px;
+		background: var(--sl-color-hairline-light);
+		border: 1px solid var(--sl-color-hairline-light);
+		border-radius: 0.75rem;
+		overflow: hidden;
+		margin-block: 1.5rem 2.5rem;
+	}
+	.stat {
+		display: flex;
+		flex-direction: column;
+		gap: 0.25rem;
+		padding: 1.1rem 1.25rem;
+		background: var(--sl-color-black);
+	}
+	.value {
+		font-family: var(--sl-font-mono);
+		font-size: 1.6rem;
+		font-weight: 600;
+		letter-spacing: -0.02em;
+		color: var(--sl-color-white);
+		font-variant-numeric: tabular-nums;
+	}
+	.label {
+		font-size: 0.8rem;
+		color: var(--sl-color-gray-3);
+		line-height: 1.35;
+	}
+</style>

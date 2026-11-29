@@ -1,0 +1,84 @@
+---
+title: Trade from another machine
+description: The signed client API and the Python and C++ SDKs.
+---
+
+import { Tabs, TabItem } from '@astrojs/starlight/components';
+
+`apid` lets a program on another machine trade through a deployment. It sits in front of `admind`, which stays on
+loopback, and adds what an open port needs:
+
+- API keys with HMAC request signing
+- per-key permissions (`read`, `trade`, `algo`), allowed accounts and symbols
+- rate limits and an IP allowlist
+- idempotency on every call that changes state
+- an audit log
+
+Orders still go through the desk and `strategyd`'s risk gate. The contract is
+[`schema/client-api.yaml`](https://github.com/TeachPenguinsFly/raikiri/blob/master/schema/client-api.yaml).
+
+## Place an order
+
+<Tabs syncKey="lang">
+<TabItem label="Python">
+```python
+from raikiri import Client
+
+client = Client()  # RAIKIRI_API_URL, RAIKIRI_API_KEY, RAIKIRI_API_SECRET
+btc = client.market.find("BTC/USDT", account="binance")
+order = client.orders.limit(btc, "buy", "0.001", "60000")
+print(client.orders.get(order.id).status)
+```
+</TabItem>
+<TabItem label="C++">
+```cpp
+#include <raikiri/sdk/client.hpp>
+using namespace raikiri::sdk::literals;
+
+int main() {
+    auto client = *raikiri::sdk::Client::from_env();
+    auto btc = *client.market().find("BTC/USDT", "binance");
+    auto order = client.orders().limit(btc, raikiri::sdk::Side::Buy, "0.001"_d, "60000"_d);
+}
+```
+</TabItem>
+</Tabs>
+
+Both SDKs have the same surface: orders, algos with live progress, account, market data, the option chain, and streams
+that reconnect and resume from their last sequence number. Prices and quantities are exact decimals in both.
+
+## Try it without a venue
+
+The paper deployment starts a real `apid` in front of an in-memory market with made-up prices. No venue and no money
+are involved.
+
+```sh
+cmake --build build/dev-asan --target apid
+cd sdk/python && uv sync && cd ../..
+uv run --project sdk/python python examples/paper/paper.py
+# listens on http://127.0.0.1:8900 and prints three export lines for another shell
+```
+
+## Examples
+
+The same eight programs ship in Python and C++ under `examples/`:
+
+| Program | Shows |
+| :-- | :-- |
+| `place_and_cancel` | place a limit order, read it back, cancel it |
+| `stream_quotes` | quotes as they arrive |
+| `stream_fills` | your fills and position while an order trades |
+| `twap` | TWAP a large order, watch progress, pause and resume |
+| `sor_slippage` | smart-route an order and read its slippage against the arrival mid |
+| `option_chain` | one expiry's chain with greeks |
+| `market_maker` | requote on each book update with a position limit |
+| `stale_price_guard` | pull your orders when quotes stop arriving |
+
+The examples refuse any URL that is not loopback unless `RAIKIRI_EXAMPLES_LIVE=yes` is set.
+
+## Things that differ from what the names suggest
+
+- `amend` is a confirmed cancel followed by a new order, so it loses queue position.
+- A client's positions are folded from its own fills, not read from the venue, since a shared account's venue position
+  belongs to no one client.
+- Balances are per account: clients on one account see the same numbers.

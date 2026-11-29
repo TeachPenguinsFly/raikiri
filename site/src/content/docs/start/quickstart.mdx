@@ -1,0 +1,106 @@
+---
+title: Quickstart
+description: Build raikiri, start live market data from every venue and open the terminal.
+---
+
+import { Steps, Tabs, TabItem, Aside } from '@astrojs/starlight/components';
+
+You will build the programs, start a gateway for each venue, and open the terminal with live books. No API keys are
+needed for market data.
+
+## Requirements
+
+| Tool | Version |
+| :-- | :-- |
+| C++ compiler | GCC 14, Clang 18 or AppleClang 17 (C++23) |
+| CMake | 3.28 or newer |
+| Ninja | any recent |
+| Conan | 2.x |
+| Node.js | 20 or newer, for the terminal |
+| Docker | optional, for PostgreSQL and chart history |
+
+<Tabs syncKey="os">
+<TabItem label="macOS">
+```sh
+xcode-select --install
+brew install cmake ninja conan node
+```
+</TabItem>
+<TabItem label="Ubuntu 24.04">
+```sh
+sudo apt install -y g++-14 cmake ninja-build python3-pip nodejs npm
+pipx install conan
+```
+</TabItem>
+</Tabs>
+
+## Build and run
+
+<Steps>
+
+1. Clone the repository.
+
+   ```sh
+   git clone https://github.com/TeachPenguinsFly/raikiri.git
+   cd raikiri
+   ```
+
+2. Fetch the C++ dependencies and build. The first build takes several minutes.
+
+   ```sh
+   make deps
+   make build
+   ```
+
+3. Start the gateways, the API server and the terminal.
+
+   ```sh
+   make up
+   ```
+
+   ```txt title="output"
+     gatewayd binance → /tmp/raikiri-dev/binance.log
+     gatewayd bybit → /tmp/raikiri-dev/bybit.log
+     ...
+     admind → http://127.0.0.1:8787  (stream :8788)
+     terminal → http://127.0.0.1:5173
+   ```
+
+4. Open [http://127.0.0.1:5173](http://127.0.0.1:5173). Pick a market such as BTC/USDT and you will see every venue's price on one chart.
+
+</Steps>
+
+<Aside type="tip" title="Check that it works">
+The API answers even without the terminal: `curl http://127.0.0.1:8787/v1/balances`. A venue with no data shows zero
+counts in its log under `/tmp/raikiri-dev/`.
+</Aside>
+
+## Keep chart history
+
+`make up` keeps everything in memory. To store trades and candles, start PostgreSQL in Docker and run the terminal
+beside it:
+
+```sh
+make dup     # postgres + migrations + gateways + persisterd + candled
+make web     # terminal on :5173
+```
+
+## Fewer venues
+
+Starting all venues opens a lot of sockets. Pass a list to start a few:
+
+```sh
+VENUES="binance bybit okx hyperliquid" make up
+```
+
+## Stop
+
+```sh
+make down    # stops every process and leaves the segments in /tmp/raikiri-dev
+```
+
+## Next
+
+- [What runs and where](/raikiri/start/run-locally/): each process, its port and its files.
+- [Write a strategy](/raikiri/guides/strategy/).
+- [Simulate and replay](/raikiri/guides/simulation/): the whole pipeline against a simulated venue.

@@ -1,0 +1,49 @@
+---
+title: Execution and routing
+description: Smart order routing across venues and accounts, execution algorithms and the execution ticket.
+---
+
+import { Badge } from '@astrojs/starlight/components';
+
+Pro routes one order across every venue and account you connect, and sends each child order over the fastest transport
+the venue offers.
+
+## Smart order routing
+
+- Splits a parent order across venues by price after each venue's taker fee.
+- Sends each child as a whole number of lots above the venue's minimum.
+- Caps each child at the deepest price it was planned for, so a moving book cannot drag it further.
+- Routes across several accounts on the same venue, each with its own limits.
+- Reports slippage against the arrival mid for every parent order.
+
+## Algorithms
+
+| Algorithm | Does |
+| :-- | :-- |
+| TWAP | slices a parent order evenly over a window |
+| VWAP | slices it in proportion to traded volume |
+| Smart route | takes liquidity across venues at once, by price after fees |
+| Bracket | an entry with a take-profit and a stop attached |
+| OCO | two orders where a fill on one cancels the other |
+| Reduce-only | an order that can only shrink a position |
+
+Every algorithm can be paused, resumed and cancelled, and reports progress over the API and in the terminal.
+
+## Two legs at once
+
+For trades that are only safe as a pair, Pro sends the legs together and watches them as one. If one leg fills and the
+other cannot, the filled leg is closed at once, through every limit, so the desk is never left holding a single leg.
+
+## The execution ticket
+
+The desk's ticket shows each venue's book side by side. Size in dollars or units, buy or sell at market or limit,
+walk the book with a maximum slippage, and see average price, fees and price impact before you send.
+
+## Transports
+
+Each venue is traded over its fastest order transport. WebSocket order entry is live on Binance, Bybit, OKX, Bitget,
+Gate, KuCoin, Hyperliquid and Lighter, with REST as the fallback while a socket is reconnecting.
+
+## Transaction cost analysis <Badge text="in development" variant="caution" />
+
+Per-order and per-venue reports of slippage, fees and fill rates against arrival and interval benchmarks.

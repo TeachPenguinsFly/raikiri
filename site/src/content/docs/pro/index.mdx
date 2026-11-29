@@ -1,0 +1,73 @@
+---
+title: raikiri Pro
+description: The private edition of raikiri, with routing across accounts, RFQ and OTC, treasury, prediction markets, strategies and backtesting, deployed and run for you.
+---
+
+import { Card, CardGrid, LinkCard, Badge } from '@astrojs/starlight/components';
+import Stats from '../../../components/Stats.astro';
+
+raikiri Pro is the desk we run ourselves, built on the open framework and offered as a private deployment. It adds
+the parts a trading business needs on top of connectivity: execution across accounts, client flow, treasury, prediction
+markets and a place to research, test and run strategies.
+
+<Stats
+	items={[
+		{ value: '43', label: 'crypto venues, CEX and DEX' },
+		{ value: '8', label: 'prediction-market venues' },
+		{ value: '5', label: 'EVM chains in the treasury' },
+		{ value: '1', label: 'login for the whole desk' },
+	]}
+/>
+
+## What Pro adds
+
+<CardGrid>
+	<Card title="Execution and routing" icon="random">
+		Fee-aware smart order routing across venues and accounts, TWAP, VWAP, bracket, OCO and reduce-only orders, and a ticket that walks the book with a slippage cap.
+	</Card>
+	<Card title="RFQ and OTC desk" icon="comment">
+		Firm quotes to clients from live books, with spreads by client tier and size, a time to live, optional last look and automatic hedging.
+	</Card>
+	<Card title="Treasury" icon="seti:lock">
+		Balances across exchange accounts and on-chain wallets in one view. Transfers signed under per-chain allowlists and caps. Automatic rebalancing between accounts.
+	</Card>
+	<Card title="Prediction markets" icon="star">
+		Polymarket, Kalshi, Novig, Hyperliquid and more on one board, with the same event matched across venues and order desks with hard caps.
+	</Card>
+	<Card title="Strategies and backtesting" icon="pencil">
+		Run your strategies in the same kernel as the open framework. Backtest in Python on history the desk records itself, then paper trade on live data.
+	</Card>
+	<Card title="Deployed and watched" icon="laptop">
+		Machines near each venue, one web desk behind a login, health checks, metrics and alerts to Telegram.
+	</Card>
+</CardGrid>
+
+## Open framework and Pro
+
+| | Open (LGPL-3.0) | Pro |
+| :-- | :-: | :-: |
+| 43 crypto venues, market data and order entry | ✓ | ✓ |
+| Shared-memory transport, risk gate, journals | ✓ | ✓ |
+| Web terminal, admin and client APIs, SDKs | ✓ | ✓ |
+| Smart order routing, TWAP, VWAP | ✓ | ✓ |
+| Routing across several accounts, bracket and OCO, execution ticket | | ✓ |
+| RFQ engine and OTC client desk | | ✓ |
+| Treasury: CEX accounts and on-chain wallets, guarded transfers | | ✓ |
+| Automatic rebalancing between accounts <Badge text="in development" variant="caution" size="small" /> | | ✓ |
+| Prediction markets: eight venues, event matching, order desks | | ✓ |
+| Backtesting engine, research recording, paper trading | | ✓ |
+| Managed deployment, monitoring, alerts | | ✓ |
+
+## Who it is for
+
+- Prop desks that trade many venues and want one execution layer they can audit.
+- OTC and agency desks that quote clients and hedge on exchanges.
+- Funds and treasuries that hold balances on several exchanges and chains.
+- Prediction-market traders who follow the same event on several venues.
+
+## Talk to us
+
+Pro is deployed per client. Tell us which venues you trade, how you reach them today and what you want to run, and we
+will propose a setup.
+
+<LinkCard title="Request access" description="Open a conversation with the team behind raikiri." href="https://github.com/TeachPenguinsFly" />
