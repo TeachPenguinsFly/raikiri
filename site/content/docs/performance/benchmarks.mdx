@@ -22,6 +22,17 @@ Production runs on Linux x86-64. Gateways for 40+ venues have run together on on
 
 Two processes, one SPSC ring each way in shared memory, 200,000 round trips.
 
+<BarChart
+  title="One message between two processes"
+  note="One-way latency by percentile, Apple M4 Pro, threads not pinned"
+  rows={[
+    { label: 'p50', value: 83, detail: 'round trip 167 ns' },
+    { label: 'p90', value: 104, detail: 'round trip 209 ns' },
+    { label: 'p99', value: 125, detail: 'round trip 250 ns' },
+    { label: 'p99.9', value: 166, detail: 'round trip 333 ns' },
+  ]}
+/>
+
 | Percentile | Round trip | One way |
 | :-- | --: | --: |
 | p50 | 167 ns | 83 ns |
@@ -36,6 +47,17 @@ The maximum is scheduler preemption. On Linux the benchmark pins both sides with
 
 Single operation, one thread, no contention.
 
+<BarChart
+  title="Shared-memory primitives"
+  note="Time per operation, one thread"
+  rows={[
+    { label: 'seqlock read', value: 0.71, detail: 'reading the latest quote · 1.42 G/s' },
+    { label: 'SPSC push + pop', value: 1.70, detail: 'order command ring · 589 M/s' },
+    { label: 'seqlock write', value: 1.71, detail: 'gateway publishing a quote · 584 M/s' },
+    { label: 'broadcast publish', value: 2.14, detail: 'trades and fills ring · 467 M/s' },
+  ]}
+/>
+
 | Operation | Time | Rate |
 | :-- | --: | --: |
 | seqlock read (latest quote) | 0.71 ns | 1.42 G/s |
@@ -46,6 +68,17 @@ Single operation, one thread, no contention.
 ## Order book
 
 Applying a venue's depth update and pruning the levels outside the band a strategy reads.
+
+<LineChart
+  title="Order book update cost by book depth"
+  note="Time per update; grows slowly because the band edge is found by binary search"
+  xLabel="Levels in the book"
+  xs={[50, 500, 1000]}
+  series={[
+    { name: 'delta + prune', values: [31.6, 49.9, 56.9] },
+    { name: 'drop beyond band', values: [5.5, 10.5, 12.5] },
+  ]}
+/>
 
 | Operation | 50 levels | 500 levels | 1,000 levels |
 | :-- | --: | --: | --: |

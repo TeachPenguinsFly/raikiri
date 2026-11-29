@@ -1,10 +1,10 @@
 export function Stats({ items }: { items: { value: string; label: string }[] }) {
   return (
-    <div className="not-prose my-8 grid grid-cols-2 overflow-hidden rounded-xl border bg-fd-border gap-px md:grid-cols-4">
+    <div className="not-prose my-8 grid grid-cols-2 overflow-hidden rounded-2xl bg-fd-border gap-px md:grid-cols-4">
       {items.map((s) => (
-        <div key={s.label} className="flex flex-col gap-1 bg-fd-background px-5 py-4">
-          <span className="font-mono text-2xl font-semibold tracking-tight tabular-nums">{s.value}</span>
-          <span className="text-xs text-fd-muted-foreground">{s.label}</span>
+        <div key={s.label} className="flex flex-col gap-1 bg-surface2 px-5 py-5">
+          <span className="text-[28px] font-book leading-none tracking-[-0.02em] tabular-nums">{s.value}</span>
+          <span className="text-xs text-neutral2">{s.label}</span>
         </div>
       ))}
     </div>

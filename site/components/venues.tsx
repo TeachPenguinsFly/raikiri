@@ -15,7 +15,7 @@ export function Venues({ filter = 'all', compact = false }: { filter?: 'all' | '
       className={`not-prose my-6 grid gap-2 ${compact ? 'grid-cols-[repeat(auto-fill,minmax(8.5rem,1fr))]' : 'grid-cols-[repeat(auto-fill,minmax(10.5rem,1fr))]'}`}
     >
       {list.map((v) => (
-        <li key={v.id} className="flex items-center gap-2.5 rounded-lg border bg-fd-card px-3 py-2 transition-colors hover:border-fd-primary/50">
+        <li key={v.id} className="flex items-center gap-2.5 rounded-xl bg-surface2 px-3 py-2.5 transition-colors hover:bg-surface3">
           <img src={asset(`/venues/${v.file}`)} alt="" width={24} height={24} className="size-6 shrink-0 rounded-md" />
           <div className="min-w-0">
             <div className="truncate text-sm font-medium">{v.name}</div>

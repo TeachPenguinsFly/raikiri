@@ -21,14 +21,14 @@ export function Mermaid({ chart }: { chart: string }) {
           ? {
               fontSize: '14px',
               background: 'transparent',
-              primaryColor: '#111115',
+              primaryColor: '#131313',
               primaryTextColor: '#ededf2',
               primaryBorderColor: '#38bdf8',
               lineColor: '#6b6b78',
-              secondaryColor: '#111115',
-              tertiaryColor: '#111115',
-              edgeLabelBackground: '#0b0b0e',
-              actorBkg: '#111115',
+              secondaryColor: '#131313',
+              tertiaryColor: '#131313',
+              edgeLabelBackground: '#1f1f1f',
+              actorBkg: '#131313',
               actorBorder: '#38bdf8',
               actorTextColor: '#ededf2',
               signalColor: '#b3b3bf',
@@ -55,7 +55,7 @@ export function Mermaid({ chart }: { chart: string }) {
 
   return (
     <div
-      className="not-prose my-6 flex justify-center rounded-xl border bg-fd-card p-6 [&_svg]:h-auto [&_svg]:max-w-[40rem]"
+      className="not-prose my-6 flex justify-center rounded-2xl bg-surface2 p-6 [&_svg]:h-auto [&_svg]:max-w-[40rem]"
       dangerouslySetInnerHTML={{ __html: svg }}
     />
   );

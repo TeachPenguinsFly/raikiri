@@ -1,35 +1,85 @@
 @import 'tailwindcss';
-@import 'fumadocs-ui/css/black.css';
+@import 'fumadocs-ui/css/neutral.css';
 @import 'fumadocs-ui/css/preset.css';
 
 @source '../node_modules/fumadocs-ui/dist/**/*.js';
 
+/* the uniswap developer docs palette and type scale, with our sky as the only accent */
 @theme {
-  --font-sans: var(--font-sans), ui-sans-serif, system-ui, sans-serif;
-  --font-mono: var(--font-mono), ui-monospace, 'SF Mono', monospace;
+  --font-sans: var(--font-geist), ui-sans-serif, system-ui, sans-serif;
+  --font-mono: var(--font-geist-mono), ui-monospace, 'SF Mono', monospace;
+  --font-weight-book: 485;
+  --font-weight-medium: 535;
   --color-rk-sky: #38bdf8;
   --color-rk-green: #2fd3a6;
   --color-rk-red: #f2557d;
   --color-rk-amber: #e7b24f;
+  --color-surface1: var(--surface1);
+  --color-surface2: var(--surface2);
+  --color-surface3: var(--surface3);
+  --color-neutral1: var(--neutral1);
+  --color-neutral2: var(--neutral2);
+  --color-neutral3: var(--neutral3);
 }
 
 :root {
-  --color-fd-primary: hsl(199, 89%, 40%);
-  --color-fd-primary-foreground: hsl(0, 0%, 100%);
+  --surface1: #ffffff;
+  --surface2: #f9f9f9;
+  --surface3: #13131314;
+  --neutral1: #131313;
+  --neutral2: #131313a1;
+  --neutral3: #13131361;
+  --chart-1: #0284c7;
+  --chart-2: #b45309;
+
+  --color-fd-background: var(--surface1);
+  --color-fd-foreground: #0a0a0a;
+  --color-fd-card: #f1f1f1;
+  --color-fd-card-foreground: #0a0a0a;
+  --color-fd-popover: #fafafa;
+  --color-fd-popover-foreground: #272727;
+  --color-fd-muted: #f5f5f5;
+  --color-fd-muted-foreground: #737373;
+  --color-fd-secondary: #ededed;
+  --color-fd-secondary-foreground: #171717;
+  --color-fd-accent: var(--surface2);
+  --color-fd-accent-foreground: #171717;
+  --color-fd-border: #cccccc80;
+  --color-fd-primary: #171717;
+  --color-fd-primary-foreground: #fafafa;
+  --color-fd-ring: #a3a3a3;
 }
 
 .dark {
-  --color-fd-background: #0b0b0e;
-  --color-fd-card: #111115;
-  --color-fd-popover: #111115;
-  --color-fd-muted: #141418;
-  --color-fd-secondary: #17171c;
-  --color-fd-accent: #1a1a20;
-  --color-fd-border: hsla(240, 6%, 60%, 0.14);
-  --color-fd-muted-foreground: #8b8b97;
-  --color-fd-primary: #38bdf8;
-  --color-fd-primary-foreground: #04131c;
-  --color-fd-ring: #38bdf8;
+  --surface1: #131313;
+  --surface2: #1f1f1f;
+  --surface3: #ffffff1f;
+  --neutral1: #ffffff;
+  --neutral2: #ffffffa6;
+  --neutral3: #ffffff61;
+  --chart-1: #0ea5e9;
+  --chart-2: #d97706;
+
+  --color-fd-background: var(--surface1);
+  --color-fd-foreground: #ebebeb;
+  --color-fd-card: #191919;
+  --color-fd-card-foreground: #fafafa;
+  --color-fd-popover: #1e1e1e;
+  --color-fd-popover-foreground: #dedede;
+  --color-fd-muted: #212121;
+  --color-fd-muted-foreground: #b8b8b8;
+  --color-fd-secondary: #212121;
+  --color-fd-secondary-foreground: #ebebeb;
+  --color-fd-accent: var(--surface2);
+  --color-fd-accent-foreground: #e6e6e6;
+  --color-fd-border: #6663;
+  --color-fd-primary: #fafafa;
+  --color-fd-primary-foreground: #171717;
+  --color-fd-ring: #8c8c8c;
+}
+
+.dark #nd-sidebar {
+  --color-fd-muted: #292929;
 }
 
 html {
@@ -41,13 +91,54 @@ html > body[data-scroll-locked] {
   --removed-body-scroll-bar-size: 0px !important;
 }
 
-/* numbers in tables line up */
+body {
+  font-weight: var(--font-weight-book);
+  text-wrap: pretty;
+}
+
+:where(h1, h2, h3, h4, h5, h6, th, strong, b) {
+  font-weight: var(--font-weight-medium);
+}
+
+.prose {
+  font-size: 1rem;
+  font-weight: var(--font-weight-book);
+  letter-spacing: -0.01em;
+  line-height: 1.65;
+}
+.prose h1 {
+  letter-spacing: -0.02em;
+}
+.prose h2 {
+  letter-spacing: -0.015em;
+}
+.prose h3 {
+  letter-spacing: -0.01em;
+  line-height: 1.4;
+}
+.prose :is(h1, h2, h3, h4) {
+  font-weight: var(--font-weight-medium);
+}
+.prose th {
+  font-weight: var(--font-weight-medium);
+  letter-spacing: -0.005em;
+}
 .prose td {
   font-variant-numeric: tabular-nums;
 }
+.prose pre code {
+  line-height: 1.45;
+}
+.prose a:not([data-card]) {
+  text-decoration-color: color-mix(in srgb, currentColor 35%, transparent);
+}
 
-.prose h1,
-.prose h2,
-.prose h3 {
-  letter-spacing: -0.015em;
+/* callouts: flat grey slabs */
+.prose [style*='--callout-color'] {
+  background: var(--surface2);
+  box-shadow: none;
+  border: none;
+  border-radius: 12px;
+  gap: 6px;
+  padding: 14px 16px;
 }

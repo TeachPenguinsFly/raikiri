@@ -106,60 +106,56 @@ const audiences = [
 export default function HomePage() {
   return (
     <main className="relative flex-1 overflow-hidden">
-      <div
-        aria-hidden
-        className="pointer-events-none absolute inset-x-0 -top-40 h-[36rem] bg-[radial-gradient(50rem_24rem_at_70%_0%,rgb(56_189_248/0.14),transparent_70%),radial-gradient(30rem_18rem_at_10%_10%,rgb(47_211_166/0.06),transparent_70%)]"
-      />
 
       <section className="relative mx-auto grid w-full max-w-6xl gap-12 px-6 pt-20 pb-16 lg:grid-cols-[1.1fr_1fr] lg:items-center">
         <div>
-          <p className="mb-5 inline-flex items-center gap-2 rounded-full border bg-fd-card px-3 py-1 font-mono text-xs text-fd-muted-foreground">
+          <p className="mb-5 inline-flex items-center gap-2 rounded-full bg-surface2 px-3 py-1 font-mono text-xs text-neutral2">
             <span className="size-1.5 rounded-full bg-rk-green" />
             v0.1.0-beta.1 · LGPL-3.0 · C++23
           </p>
-          <h1 className="text-4xl font-semibold tracking-tight text-balance md:text-6xl">
+          <h1 className="text-[40px] font-book leading-[1.05] tracking-[-0.02em] text-balance sm:text-[52px]">
             Trade every crypto venue from one machine
           </h1>
-          <p className="mt-6 max-w-xl text-lg text-fd-muted-foreground text-pretty">
+          <p className="mt-6 max-w-xl text-[19px] leading-[1.5] tracking-[-0.01em] text-neutral2 text-pretty">
             raikiri connects to 43 exchanges, normalises their data into shared memory and sends your orders through one
             risk gate, so the only code you write is the strategy.
           </p>
           <div className="mt-8 flex flex-wrap gap-3">
             <Link
               href="/docs/start/quickstart"
-              className="inline-flex items-center gap-2 rounded-lg bg-fd-primary px-5 py-2.5 text-sm font-medium text-fd-primary-foreground transition-opacity hover:opacity-90"
+              className="inline-flex items-center gap-2 rounded-xl bg-fd-primary px-5 py-3 text-sm font-medium text-fd-primary-foreground transition-opacity hover:opacity-90"
             >
               Quickstart <ArrowRight className="size-4" />
             </Link>
             <Link
               href="/docs"
-              className="inline-flex items-center rounded-lg border bg-fd-card px-5 py-2.5 text-sm font-medium transition-colors hover:bg-fd-accent"
+              className="inline-flex items-center rounded-xl bg-surface2 px-5 py-3 text-sm font-medium transition-colors hover:bg-surface3"
             >
               Documentation
             </Link>
             <a
               href={repoUrl}
-              className="inline-flex items-center rounded-lg px-4 py-2.5 text-sm font-medium text-fd-muted-foreground transition-colors hover:text-fd-foreground"
+              className="inline-flex items-center rounded-lg px-4 py-2.5 text-sm font-medium text-neutral2 transition-colors hover:text-fd-foreground"
             >
               GitHub
             </a>
           </div>
         </div>
 
-        <div className="overflow-hidden rounded-xl border bg-fd-card shadow-2xl shadow-black/40">
+        <div className="overflow-hidden rounded-2xl bg-surface2">
           <div className="flex items-center gap-1.5 border-b px-4 py-3">
             <span className="size-2.5 rounded-full bg-fd-muted-foreground/30" />
             <span className="size-2.5 rounded-full bg-fd-muted-foreground/30" />
             <span className="size-2.5 rounded-full bg-fd-muted-foreground/30" />
-            <span className="ms-3 font-mono text-xs text-fd-muted-foreground">terminal</span>
+            <span className="ms-3 font-mono text-xs text-neutral2">terminal</span>
           </div>
           <pre className="overflow-x-auto p-5 font-mono text-[13px] leading-6">
-            <span className="text-fd-muted-foreground">$ </span>git clone {repoUrl}.git{'\n'}
-            <span className="text-fd-muted-foreground">$ </span>cd raikiri && make deps && make build{'\n'}
-            <span className="text-fd-muted-foreground">$ </span>make up{'\n'}
+            <span className="text-neutral2">$ </span>git clone {repoUrl}.git{'\n'}
+            <span className="text-neutral2">$ </span>cd raikiri && make deps && make build{'\n'}
+            <span className="text-neutral2">$ </span>make up{'\n'}
             {'  '}<span className="text-rk-green">gatewayd</span> binance → /tmp/raikiri-dev/binance.log{'\n'}
             {'  '}<span className="text-rk-green">gatewayd</span> bybit → /tmp/raikiri-dev/bybit.log{'\n'}
-            {'  '}<span className="text-fd-muted-foreground">… 41 more</span>{'\n'}
+            {'  '}<span className="text-neutral2">… 41 more</span>{'\n'}
             {'  '}<span className="text-rk-sky">admind</span> → http://127.0.0.1:8787{'\n'}
             {'  '}<span className="text-rk-sky">terminal</span> → http://127.0.0.1:5173
           </pre>
@@ -167,31 +163,31 @@ export default function HomePage() {
       </section>
 
       <section className="relative mx-auto w-full max-w-6xl px-6">
-        <div className="grid grid-cols-2 gap-px overflow-hidden rounded-xl border bg-fd-border md:grid-cols-4">
+        <div className="grid grid-cols-2 gap-px overflow-hidden rounded-2xl bg-fd-border md:grid-cols-4">
           {stats.map((s) => (
-            <div key={s.label} className="bg-fd-background px-6 py-5">
-              <div className="font-mono text-3xl font-semibold tracking-tight tabular-nums">{s.value}</div>
-              <div className="mt-1 text-sm text-fd-muted-foreground">{s.label}</div>
+            <div key={s.label} className="bg-surface2 px-6 py-6">
+              <div className="text-[32px] font-book leading-none tracking-[-0.02em] tabular-nums">{s.value}</div>
+              <div className="mt-1 text-sm text-neutral2">{s.label}</div>
             </div>
           ))}
         </div>
       </section>
 
       <section className="mx-auto w-full max-w-6xl px-6 pt-20">
-        <h2 className="text-2xl font-semibold tracking-tight">Start building</h2>
+        <h2 className="text-[28px] font-medium leading-tight tracking-[-0.015em]">Start building</h2>
         <div className="mt-6 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
           {paths.map(({ icon: Icon, title, text, href }) => (
             <Link
               key={title}
               href={href}
-              className="group rounded-xl border bg-fd-card p-5 transition-colors hover:border-fd-primary/50 hover:bg-fd-accent"
+              className="group rounded-2xl bg-surface2 p-5 transition-colors hover:bg-surface3"
             >
-              <Icon className="size-5 text-fd-primary" />
+              <Icon className="size-5 text-rk-sky" />
               <div className="mt-4 flex items-center gap-1 font-medium">
                 {title}
                 <ArrowRight className="size-3.5 opacity-0 transition-opacity group-hover:opacity-100" />
               </div>
-              <p className="mt-1.5 text-sm text-fd-muted-foreground">{text}</p>
+              <p className="mt-1.5 text-sm text-neutral2">{text}</p>
             </Link>
           ))}
         </div>
@@ -201,35 +197,35 @@ export default function HomePage() {
         <img
           src={asset('/img/terminal.png')}
           alt="The raikiri terminal: one market's chart with every venue's price, the venues side by side and the order book"
-          className="w-full rounded-xl border shadow-2xl shadow-black/40"
+          className="w-full rounded-2xl"
         />
       </section>
 
       <section className="mx-auto w-full max-w-6xl px-6 pt-20">
-        <h2 className="text-2xl font-semibold tracking-tight">What is in the box</h2>
+        <h2 className="text-[28px] font-medium leading-tight tracking-[-0.015em]">What is in the box</h2>
         <div className="mt-6 grid gap-x-10 gap-y-8 sm:grid-cols-2 lg:grid-cols-3">
           {features.map(({ icon: Icon, title, text }) => (
             <div key={title}>
-              <div className="flex size-9 items-center justify-center rounded-lg border bg-fd-card">
-                <Icon className="size-4 text-fd-primary" />
+              <div className="flex size-9 items-center justify-center rounded-xl bg-surface2">
+                <Icon className="size-4 text-rk-sky" />
               </div>
               <h3 className="mt-4 font-medium">{title}</h3>
-              <p className="mt-1.5 text-sm leading-relaxed text-fd-muted-foreground">{text}</p>
+              <p className="mt-1.5 text-sm leading-relaxed text-neutral2">{text}</p>
             </div>
           ))}
         </div>
       </section>
 
       <section className="mx-auto w-full max-w-6xl px-6 pt-20">
-        <div className="divide-y rounded-xl border">
+        <div className="divide-y divide-fd-border overflow-hidden rounded-2xl bg-surface2">
           {audiences.map((a) => (
             <Link
               key={a.who}
               href={a.href}
-              className="group grid gap-2 px-6 py-6 transition-colors hover:bg-fd-accent md:grid-cols-[14rem_1fr_auto] md:items-center md:gap-8"
+              className="group grid gap-2 px-6 py-6 transition-colors hover:bg-surface3 md:grid-cols-[14rem_1fr_auto] md:items-center md:gap-8"
             >
               <span className="font-medium">{a.who}</span>
-              <span className="text-sm text-fd-muted-foreground">{a.what}</span>
+              <span className="text-sm text-neutral2">{a.what}</span>
               <span className="inline-flex items-center gap-1 text-sm font-medium text-fd-primary">
                 {a.cta} <ArrowRight className="size-3.5 transition-transform group-hover:translate-x-0.5" />
               </span>
@@ -240,7 +236,7 @@ export default function HomePage() {
 
       <section className="mx-auto w-full max-w-6xl px-6 pt-20">
         <div className="flex items-end justify-between gap-4">
-          <h2 className="text-2xl font-semibold tracking-tight">43 venues, CEX and DEX</h2>
+          <h2 className="text-[28px] font-medium leading-tight tracking-[-0.015em]">43 venues, CEX and DEX</h2>
           <Link href="/docs/venues" className="text-sm font-medium text-fd-primary">
             What each supports →
           </Link>
@@ -249,22 +245,18 @@ export default function HomePage() {
       </section>
 
       <section className="mx-auto w-full max-w-6xl px-6 py-20">
-        <div className="relative overflow-hidden rounded-2xl border bg-fd-card px-8 py-10 md:px-12">
-          <div
-            aria-hidden
-            className="pointer-events-none absolute -right-20 -top-20 size-80 rounded-full bg-[radial-gradient(circle,rgb(56_189_248/0.18),transparent_70%)]"
-          />
-          <p className="font-mono text-xs uppercase tracking-widest text-fd-primary">raikiri Pro</p>
-          <h2 className="mt-3 max-w-2xl text-3xl font-semibold tracking-tight text-balance">
+        <div className="relative overflow-hidden rounded-3xl bg-surface2 px-8 py-12 md:px-12">
+          <p className="font-mono text-xs uppercase tracking-widest text-rk-sky">raikiri Pro</p>
+          <h2 className="mt-3 max-w-2xl text-[36px] font-book leading-[1.1] tracking-[-0.02em] text-balance">
             The private desk we run ourselves, deployed for you
           </h2>
-          <p className="mt-4 max-w-2xl text-fd-muted-foreground">
+          <p className="mt-4 max-w-2xl text-neutral2">
             Routing across accounts, RFQ and OTC flows, a treasury across exchanges and chains, prediction markets, and a
             strategy runtime with backtesting.
           </p>
           <Link
             href="/docs/pro"
-            className="mt-8 inline-flex items-center gap-2 rounded-lg bg-fd-primary px-5 py-2.5 text-sm font-medium text-fd-primary-foreground transition-opacity hover:opacity-90"
+            className="mt-8 inline-flex items-center gap-2 rounded-xl bg-fd-primary px-5 py-3 text-sm font-medium text-fd-primary-foreground transition-opacity hover:opacity-90"
           >
             See what Pro adds <ArrowRight className="size-4" />
           </Link>
