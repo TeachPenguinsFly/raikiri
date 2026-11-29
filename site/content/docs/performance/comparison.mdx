@@ -3,9 +3,8 @@ title: Compared with others
 description: How raikiri differs from other open-source trading frameworks.
 ---
 
-Each of these projects is good at what it was built for. This table compares design choices, not speed, because none of
-them publishes latency numbers measured the same way. Details of other projects are taken from their public
-repositories and docs in November 2026; check them for current state.
+Design differences between raikiri and other open-source trading projects. Latency is not compared: the others do not
+publish numbers measured the same way. Details of other projects are from their public docs as of November 2026.
 
 | | raikiri | Hummingbot | NautilusTrader | Freqtrade | CCXT |
 | :-- | :-- | :-- | :-- | :-- | :-- |
@@ -19,15 +18,3 @@ repositories and docs in November 2026; check them for current state.
 | Built-in UI | web terminal across all venues | CLI, dashboard | none | web UI, Telegram | none |
 | Rate limits | per-venue budget file, REST and WebSocket | per connector | per adapter | via CCXT | per exchange |
 | Backtesting | simulated venue and replay; full engine in Pro | yes | yes | yes | no |
-
-## When to pick raikiri
-
-- You trade the same assets on many venues at once and want their books in one place, read in nanoseconds.
-- You want a strategy in C++ with no garbage collector between the quote and the order.
-- You need an audit trail: binary journals per process and every risk decision recorded.
-
-## When to pick something else
-
-- You want Python strategies end to end and a big community of examples: Hummingbot or Freqtrade.
-- You want one engine for research backtests and live trading with a Python API: NautilusTrader.
-- You need one function call against a hundred exchanges and latency is not a concern: CCXT.

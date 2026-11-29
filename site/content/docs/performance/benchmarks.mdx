@@ -3,8 +3,7 @@ title: Benchmarks
 description: Measured latency of raikiri's transport and book code, the hardware it ran on, and how to reproduce it.
 ---
 
-Every number on this page comes from `make bench` on the machine described below. Run the same commands on your
-hardware; the numbers that matter are yours.
+Results of `make bench` on the machine below. To measure your own hardware, see [Reproduce](#reproduce).
 
 ## Hardware and build
 
@@ -87,9 +86,8 @@ Applying a venue's depth update and pruning the levels outside the band a strate
 
 ## What these numbers do not include
 
-The time from an exchange to your machine is network time, usually milliseconds, and depends on where you run.
-TLS decryption and JSON parsing of a venue frame come before the shared-memory write. raikiri cannot make the
-exchange faster. What it controls is everything after the frame arrives, and that part is in nanoseconds.
+- Network time from the exchange to your machine, usually milliseconds.
+- TLS decryption and JSON parsing of a venue frame, which happen before the shared-memory write.
 
 ## Reproduce
 
@@ -103,4 +101,4 @@ cd build/bench/bench
 ```
 
 `bench/` also holds `trading_path`, `client_path`, `order_trail` and `option_board`, which time the risk gate,
-the client API and the option chain. We run those on Linux test machines and will publish them with their hardware.
+the client API and the option chain. Their results are not published yet.

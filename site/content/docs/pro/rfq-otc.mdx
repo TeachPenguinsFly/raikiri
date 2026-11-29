@@ -3,9 +3,8 @@ title: RFQ and OTC desk
 description: Firm quotes to clients from live books, priced by tier and size, hedged automatically.
 ---
 
-Pro includes an RFQ engine for desks that quote clients directly. A client asks for a price, gets a firm quote built from
-the live books of every connected venue, and can trade on it until it expires. The desk hedges the trade on the
-exchanges.
+`rfqd` quotes clients firm prices built from the live books of connected venues. A client can trade on a quote until
+it expires; the desk then hedges on the exchanges.
 
 ## How a quote is made
 

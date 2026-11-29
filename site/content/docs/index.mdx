@@ -1,41 +1,36 @@
 ---
-title: What raikiri is
-description: An open-source C++ framework for trading on crypto exchanges, and what it does for you.
+title: Introduction
+description: raikiri is an open-source C++ framework for trading on crypto exchanges.
 ---
 
-raikiri is a set of small C++ programs that run on one Linux or macOS machine. They connect to crypto exchanges, turn
-each exchange's messages into one format, keep that data in shared memory, and send orders back through a single risk
-check. A web terminal and an HTTP API sit on top.
+raikiri is a set of C++ programs that connect to crypto exchanges, normalise their market data into shared memory and
+send orders through a risk check. It runs on one Linux or macOS machine. A web terminal, an HTTP API and Python and
+C++ SDKs sit on top.
 
-Most trading teams build the same plumbing before they can test an idea: exchange connections, symbol mapping, rate
-limits, order signing, bookkeeping. raikiri ships that part. A strategy is a plain C++ class that reacts to quotes,
-trades and fills, and it can stay closed source.
+You write strategies as C++ classes, or trade from Python over the client API. raikiri handles exchange connections,
+symbol mapping, rate limits, order signing and bookkeeping.
 
-## What it does
+## Features
 
-| Area | What you get |
+| Area | Supported |
 | :-- | :-- |
-| Market data | Quotes, depth, trades, funding and option greeks from 43 venues: 29 spot, 40 perpetual, 1 dated futures, 6 options |
-| Order entry | 24 venues. WebSocket order entry on Binance, Bybit, OKX, Bitget, Gate, KuCoin, Hyperliquid and Lighter; REST elsewhere |
-| Signing | HMAC keys, EVM wallets (EIP-712 and agent wallets) and Lighter's Schnorr key |
-| Risk | Per-strategy notional, price band and open-order limits; no new order until a person declares the desk's capital |
-| Routing | Split an order across venues by price after fees; TWAP and VWAP |
-| Storage | Binary journals per process, copied into PostgreSQL; one-minute candles with backfill from each venue's history |
-| Access | Web terminal, HTTP and WebSocket admin API with an OpenAPI spec, Python and C++ SDKs, Prometheus metrics |
+| Market data | quotes, depth, trades, funding and option greeks from 43 venues: 29 spot, 40 perpetual, 1 dated futures, 6 options |
+| Order entry | 24 venues; WebSocket order entry on Binance, Bybit, OKX, Bitget, Gate, KuCoin, Hyperliquid and Lighter, REST elsewhere |
+| Signing | HMAC keys, EVM wallets (EIP-712 and agent wallets), Lighter's Schnorr key |
+| Risk | per-strategy notional, price band and open-order limits |
+| Routing | split an order across venues by price after fees; TWAP and VWAP |
+| Storage | binary journals per process, copied into PostgreSQL; one-minute candles |
+| Access | web terminal, admin API (OpenAPI), client API with Python and C++ SDKs, Prometheus metrics |
 
-## Who it is for
+## Get started
 
-- Small desks and prop traders who want their own execution stack without writing forty exchange adapters.
-- Quant developers who prototype in Python and need the same orders to reach real venues.
-- Teams that already have strategies and need a fast, auditable path to many venues at once.
-
-## What it is not
-
-raikiri does not hold your funds and it is not a hosted exchange. It ships no trading strategy: the strategies in the
-repository are examples. If you want a managed deployment with routing across accounts, RFQ, treasury and prediction
-markets, see [raikiri Pro](/docs/pro).
+- [Quickstart](/docs/start/quickstart): build and run the terminal
+- [What runs and where](/docs/start/run-locally): processes, ports and files
+- [Write a strategy](/docs/guides/strategy)
+- [Trade from another machine](/docs/guides/client-api)
+- [Architecture](/docs/concepts/architecture)
 
 ## License
 
-LGPL-3.0. Your strategy can link raikiri and stay closed source. If you distribute changes to raikiri itself, you
-publish them under the same license. raikiri comes with no warranty, and trading can lose money.
+LGPL-3.0. A strategy that links raikiri can stay closed source; changes you distribute to raikiri itself are published
+under the same license. raikiri comes with no warranty. Trading can lose money.

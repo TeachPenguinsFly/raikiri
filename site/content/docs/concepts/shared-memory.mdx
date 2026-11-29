@@ -4,9 +4,9 @@ description: How gateways and strategies exchange data without a broker, and whi
 ---
 
 A gateway writes into a shared-memory segment that it alone owns. Every reader maps that segment and reads it in place.
-There is no broker, queue or socket between them.
+There is no broker between them.
 
-Each kind of data gets the channel that matches what losing it would cost:
+Each kind of data uses a channel chosen by what losing a record would cost:
 
 | Data | Channel | Why |
 | :-- | :-- | :-- |
@@ -23,8 +23,7 @@ writer never waits for a reader.
 ## Broadcast rings
 
 One writer, any number of readers, each with its own cursor. When a reader falls more than a ring's length behind, it
-is told how many records it missed. A strategy treats a gap in fills as a reason to reconcile with the
-venue.
+is told how many records it missed. A gap in fills triggers reconciliation with the venue.
 
 ## Command rings
 

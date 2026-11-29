@@ -26,25 +26,25 @@ const paths = [
   {
     icon: Terminal,
     title: 'Run the terminal',
-    text: 'Live books from every venue on one screen, on your laptop.',
+    text: 'Build raikiri and open live books from every venue.',
     href: '/docs/start/quickstart',
   },
   {
     icon: Code2,
     title: 'Write a strategy',
-    text: 'A C++ class with callbacks. It links raikiri and stays closed source.',
+    text: 'Strategies are C++ classes with callbacks.',
     href: '/docs/guides/strategy',
   },
   {
     icon: Waypoints,
-    title: 'Trade from Python',
-    text: 'Signed HTTP and WebSocket API with Python and C++ SDKs.',
+    title: 'Client API',
+    text: 'Trade from another machine with the Python or C++ SDK.',
     href: '/docs/guides/client-api',
   },
   {
     icon: BookOpen,
-    title: 'Read the internals',
-    text: 'Processes, shared memory, the life of an order, fixed-point money.',
+    title: 'Architecture',
+    text: 'Processes, shared memory and the order path.',
     href: '/docs/concepts/architecture',
   },
 ];
@@ -53,55 +53,35 @@ const features = [
   {
     icon: Boxes,
     title: 'One process per venue',
-    text: 'Each exchange runs in its own gatewayd. A ban or a dropped socket stays there; the rest keep trading.',
+    text: 'Each exchange runs in its own gatewayd, so a failure on one venue does not affect the others.',
   },
   {
     icon: Cpu,
     title: 'Shared memory, no broker',
-    text: 'Gateways write quotes, trades and fills into memory-mapped segments. Strategies read them in place.',
+    text: 'Gateways write quotes, trades and fills to memory-mapped segments that strategies read in place.',
   },
   {
     icon: ShieldCheck,
     title: 'Risk gate on every order',
-    text: 'Notional, price band and open-order limits per strategy. Nothing trades until capital is declared.',
+    text: 'Notional, price band and open-order limits per strategy.',
   },
   {
     icon: Layers,
-    title: 'Smart order routing',
-    text: 'Split an order across venues by price after fees, with TWAP and VWAP and depth caps per child.',
+    title: 'Order routing',
+    text: 'Split an order across venues by price after fees. TWAP and VWAP.',
   },
   {
     icon: Gauge,
-    title: 'Rate limits handled',
-    text: 'A request budget per venue at about 90% of its published limit, for REST and WebSocket.',
+    title: 'Rate limits',
+    text: 'Per-venue REST and WebSocket budgets set below each venue\'s published limits.',
   },
   {
     icon: Database,
-    title: 'Everything recorded',
-    text: 'Binary SBE journals per process, copied into PostgreSQL in the background, readable with replay.',
+    title: 'Journals',
+    text: 'Each process writes a binary journal, copied to PostgreSQL in the background.',
   },
 ];
 
-const audiences = [
-  {
-    who: 'For quant developers',
-    what: 'Prototype in Python against the paper API, then run the same orders on real venues through the client SDK.',
-    href: '/docs/guides/client-api',
-    cta: 'Client API',
-  },
-  {
-    who: 'For prop desks',
-    what: 'One execution layer for 43 venues, with a risk gate, journals and an audit trail you can read.',
-    href: '/docs/concepts/order-path',
-    cta: 'Life of an order',
-  },
-  {
-    who: 'For institutions',
-    what: 'raikiri Pro adds routing across accounts, RFQ and OTC, treasury, prediction markets and a managed deployment.',
-    href: '/docs/pro',
-    cta: 'raikiri Pro',
-  },
-];
 
 export default function HomePage() {
   return (
@@ -114,11 +94,11 @@ export default function HomePage() {
             v0.1.0-beta.1 · LGPL-3.0 · C++23
           </p>
           <h1 className="text-[40px] font-book leading-[1.05] tracking-[-0.02em] text-balance sm:text-[52px]">
-            Trade every crypto venue from one machine
+            Trading infrastructure for 43 crypto venues
           </h1>
           <p className="mt-6 max-w-xl text-[19px] leading-[1.5] tracking-[-0.01em] text-neutral2 text-pretty">
-            raikiri connects to 43 exchanges, normalises their data into shared memory and sends your orders through one
-            risk gate, so the only code you write is the strategy.
+            An open-source C++ framework that connects to 43 crypto exchanges, normalises their market data into shared
+            memory and sends orders through one risk check.
           </p>
           <div className="mt-8 flex flex-wrap gap-3">
             <Link
@@ -174,7 +154,7 @@ export default function HomePage() {
       </section>
 
       <section className="mx-auto w-full max-w-6xl px-6 pt-20">
-        <h2 className="text-[28px] font-medium leading-tight tracking-[-0.015em]">Start building</h2>
+        <h2 className="text-[28px] font-medium leading-tight tracking-[-0.015em]">Documentation</h2>
         <div className="mt-6 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
           {paths.map(({ icon: Icon, title, text, href }) => (
             <Link
@@ -202,7 +182,7 @@ export default function HomePage() {
       </section>
 
       <section className="mx-auto w-full max-w-6xl px-6 pt-20">
-        <h2 className="text-[28px] font-medium leading-tight tracking-[-0.015em]">What is in the box</h2>
+        <h2 className="text-[28px] font-medium leading-tight tracking-[-0.015em]">Features</h2>
         <div className="mt-6 grid gap-x-10 gap-y-8 sm:grid-cols-2 lg:grid-cols-3">
           {features.map(({ icon: Icon, title, text }) => (
             <div key={title}>
@@ -212,24 +192,6 @@ export default function HomePage() {
               <h3 className="mt-4 font-medium">{title}</h3>
               <p className="mt-1.5 text-sm leading-relaxed text-neutral2">{text}</p>
             </div>
-          ))}
-        </div>
-      </section>
-
-      <section className="mx-auto w-full max-w-6xl px-6 pt-20">
-        <div className="divide-y divide-fd-border overflow-hidden rounded-2xl bg-surface2">
-          {audiences.map((a) => (
-            <Link
-              key={a.who}
-              href={a.href}
-              className="group grid gap-2 px-6 py-6 transition-colors hover:bg-surface3 md:grid-cols-[14rem_1fr_auto] md:items-center md:gap-8"
-            >
-              <span className="font-medium">{a.who}</span>
-              <span className="text-sm text-neutral2">{a.what}</span>
-              <span className="inline-flex items-center gap-1 text-sm font-medium text-fd-primary">
-                {a.cta} <ArrowRight className="size-3.5 transition-transform group-hover:translate-x-0.5" />
-              </span>
-            </Link>
           ))}
         </div>
       </section>
@@ -246,19 +208,18 @@ export default function HomePage() {
 
       <section className="mx-auto w-full max-w-6xl px-6 py-20">
         <div className="relative overflow-hidden rounded-3xl bg-surface2 px-8 py-12 md:px-12">
-          <p className="font-mono text-xs uppercase tracking-widest text-rk-sky">raikiri Pro</p>
-          <h2 className="mt-3 max-w-2xl text-[36px] font-book leading-[1.1] tracking-[-0.02em] text-balance">
-            The private desk we run ourselves, deployed for you
+          <h2 className="max-w-2xl text-[36px] font-book leading-[1.1] tracking-[-0.02em] text-balance">
+            raikiri Pro
           </h2>
           <p className="mt-4 max-w-2xl text-neutral2">
-            Routing across accounts, RFQ and OTC flows, a treasury across exchanges and chains, prediction markets, and a
-            strategy runtime with backtesting.
+            A private edition with routing across accounts, an RFQ engine, treasury, prediction-market trading and a
+            Python backtester, deployed per client.
           </p>
           <Link
             href="/docs/pro"
             className="mt-8 inline-flex items-center gap-2 rounded-xl bg-fd-primary px-5 py-3 text-sm font-medium text-fd-primary-foreground transition-opacity hover:opacity-90"
           >
-            See what Pro adds <ArrowRight className="size-4" />
+            Read more <ArrowRight className="size-4" />
           </Link>
         </div>
       </section>

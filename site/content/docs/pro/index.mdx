@@ -1,34 +1,19 @@
 ---
 title: raikiri Pro
-description: The private edition of raikiri, with routing across accounts, RFQ and OTC, treasury, prediction markets, strategies and backtesting, deployed and run for you.
+description: The private edition of raikiri and what it adds to the open framework.
 ---
 
-import { Shuffle, MessagesSquare, Vault, Trophy, FlaskConical, Server } from "lucide-react";
+raikiri Pro is a private edition of raikiri, deployed per client. It adds execution across accounts, an RFQ engine,
+treasury, prediction-market trading and backtesting to the open framework.
 
-
-raikiri Pro is the desk we run ourselves, built on the open framework and offered as a private deployment. It adds
-the parts a trading business needs on top of connectivity: execution across accounts, client flow, treasury, prediction
-markets and a place to research, test and run strategies.
-
-<Stats
-	items={[
-		{ value: '43', label: 'crypto venues, CEX and DEX' },
-		{ value: '8', label: 'prediction-market venues' },
-		{ value: '5', label: 'EVM chains in the treasury' },
-		{ value: '1', label: 'login for the whole desk' },
-	]}
-/>
-
-## What Pro adds
-
-<Cards>
-	<Card title="Execution and routing" icon={<Shuffle />} description="Fee-aware smart order routing across venues and accounts, TWAP, VWAP, bracket, OCO and reduce-only orders, and a ticket that walks the book with a slippage cap." />
-	<Card title="RFQ and OTC desk" icon={<MessagesSquare />} description="Firm quotes to clients from live books, with spreads by client tier and size, a time to live, optional last look and automatic hedging." />
-	<Card title="Treasury" icon={<Vault />} description="Balances across exchange accounts and on-chain wallets in one view. Transfers signed under per-chain allowlists and caps. Automatic rebalancing between accounts." />
-	<Card title="Prediction markets" icon={<Trophy />} description="Polymarket, Kalshi, Novig, Hyperliquid and more on one board, with the same event matched across venues and order desks with hard caps." />
-	<Card title="Strategies and backtesting" icon={<FlaskConical />} description="Run your strategies in the same kernel as the open framework. Backtest in Python on history the desk records itself, then paper trade on live data." />
-	<Card title="Deployed and watched" icon={<Server />} description="Machines near each venue, one web desk behind a login, health checks, metrics and alerts to Telegram." />
-</Cards>
+| Module | Page |
+| :-- | :-- |
+| Smart order routing across accounts, TWAP, VWAP, bracket, OCO, reduce-only | [Execution and routing](/docs/pro/execution) |
+| Firm quotes to clients from live books, automatic hedging | [RFQ and OTC desk](/docs/pro/rfq-otc) |
+| Balances across exchanges and EVM wallets, guarded transfers | [Treasury and rebalancing](/docs/pro/treasury) |
+| Eight prediction-market venues, cross-venue event matching | [Prediction markets](/docs/pro/prediction-markets) |
+| Strategy runtime, Python backtester, paper trading | [Strategies and backtesting](/docs/pro/strategies) |
+| Hosting, monitoring, alerts, releases | [Deployment and support](/docs/pro/deployment) |
 
 ## Open framework and Pro
 
@@ -46,18 +31,6 @@ markets and a place to research, test and run strategies.
 | Backtesting engine, research recording, paper trading | | ✓ |
 | Managed deployment, monitoring, alerts | | ✓ |
 
-## Who it is for
+## Access
 
-- Prop desks that trade many venues and want one execution layer they can audit.
-- OTC and agency desks that quote clients and hedge on exchanges.
-- Funds and treasuries that hold balances on several exchanges and chains.
-- Prediction-market traders who follow the same event on several venues.
-
-## Talk to us
-
-Pro is deployed per client. Tell us which venues you trade, how you reach them today and what you want to run, and we
-will propose a setup.
-
-<Cards>
-	<Card title="Request access" description="Open a conversation with the team behind raikiri." href="https://github.com/TeachPenguinsFly" />
-</Cards>
+Pro is not public. To discuss a deployment, [contact us](https://github.com/TeachPenguinsFly).

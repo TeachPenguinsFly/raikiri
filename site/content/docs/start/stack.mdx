@@ -33,5 +33,5 @@ description: Languages, libraries and tools raikiri is built with.
 
 - The hot path allocates no memory once running and returns errors as values. Connection handling, which is not on
   the hot path, uses exceptions and coroutines.
-- Prices and sizes are 64-bit fixed-point integers end to end. No `double` touches money.
+- Prices and sizes are 64-bit fixed-point integers end to end, never `double`.
 - Secrets are passed as references (`env:`, `file:`, `exec:`, `op://`), never as values on a command line.

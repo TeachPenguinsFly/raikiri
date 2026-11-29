@@ -21,9 +21,7 @@ struct Bbo {
 static_assert(sizeof(Bbo) == 56, "Bbo + seqlock header must fit a 64B cache line");
 ```
 
-A value from a venue that is not an exact multiple of the tick or lot is treated as a format change and refused.
-Rounding it would hide the change, and a silent change in a venue's price scale is how a strategy buys at ten times
-the price it meant to.
+A value from a venue that is not an exact multiple of the tick or lot is refused and logged as a format change instead
+of being rounded.
 
-The SDKs keep the same rule at the edge. Python and C++ take prices and quantities as exact decimals and never as
-floats.
+The Python and C++ SDKs take prices and quantities as exact decimals, not floats.

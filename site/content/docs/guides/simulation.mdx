@@ -5,8 +5,8 @@ description: Run the whole pipeline against a simulated venue, and read back wha
 
 ## The simulated venue
 
-`sim` is a venue adapter like any other, with a local matching engine instead of an exchange. It seeds its own capital,
-so a strategy can trade at once.
+`sim` is a venue adapter with a local matching engine instead of an exchange. It seeds its own capital, so a strategy
+can trade without declaring one.
 
 ```sh
 make demo
@@ -28,9 +28,9 @@ replay /tmp/raikiri-dev/journal/gatewayd-binance --stats
 replay /tmp/raikiri-dev/journal/gatewayd-binance | head -20     # records as text
 ```
 
-Use it to check what a gateway received at a given moment, or to count records per type after a session.
+Use it to check what a gateway received at a given time or to count records by type.
 
 ## Backtesting
 
-The open framework ships the simulated venue and journal replay. A backtesting engine with fill models and parameter
-sweeps is part of [raikiri Pro](/docs/pro/strategies).
+The open framework includes the simulated venue and journal replay. A backtesting engine is part of
+[raikiri Pro](/docs/pro/strategies).

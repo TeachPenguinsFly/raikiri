@@ -7,7 +7,7 @@ const sans = Geist({ subsets: ['latin'], variable: '--font-geist' });
 const mono = Geist_Mono({ subsets: ['latin'], variable: '--font-geist-mono' });
 
 export const metadata: Metadata = {
-  title: { template: '%s · raikiri', default: 'raikiri: trade every crypto venue from one machine' },
+  title: { template: '%s · raikiri', default: 'raikiri' },
   description: 'Open-source C++23 trading framework for 43 crypto venues, centralised and on-chain.',
 };
 

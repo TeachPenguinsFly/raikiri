@@ -4,14 +4,13 @@ description: Smart order routing across venues and accounts, execution algorithm
 ---
 
 
-Pro routes one order across every venue and account you connect, and sends each child order over the fastest transport
-the venue offers.
+Routing and execution algorithms in Pro. They extend `joe`, the router in the open framework.
 
 ## Smart order routing
 
 - Splits a parent order across venues by price after each venue's taker fee.
 - Sends each child as a whole number of lots above the venue's minimum.
-- Caps each child at the deepest price it was planned for, so a moving book cannot drag it further.
+- Caps each child at the deepest price it was planned for.
 - Routes across several accounts on the same venue, each with its own limits.
 - Reports slippage against the arrival mid for every parent order.
 
@@ -30,18 +29,18 @@ Every algorithm can be paused, resumed and cancelled, and reports progress over 
 
 ## Two legs at once
 
-For trades that are only safe as a pair, Pro sends the legs together and watches them as one. If one leg fills and the
-other cannot, the filled leg is closed at once, through every limit, so the desk is never left holding a single leg.
+A paired order sends two legs on different venues and tracks them together. If one leg fills and the other is
+rejected, the filled leg is closed immediately; the close bypasses per-order limits.
 
 ## The execution ticket
 
-The desk's ticket shows each venue's book side by side. Size in dollars or units, buy or sell at market or limit,
-walk the book with a maximum slippage, and see average price, fees and price impact before you send.
+The ticket shows each venue's book side by side. Size is entered in dollars or units, as market or limit, with an
+optional maximum slippage. Average price, fees and price impact are shown before sending.
 
 ## Transports
 
-Each venue is traded over its fastest order transport. WebSocket order entry is live on Binance, Bybit, OKX, Bitget,
-Gate, KuCoin, Hyperliquid and Lighter, with REST as the fallback while a socket is reconnecting.
+WebSocket order entry on Binance, Bybit, OKX, Bitget, Gate, KuCoin, Hyperliquid and Lighter. REST is used while a
+socket reconnects and on other venues.
 
 ## Transaction cost analysis <Badge>in development</Badge>
 

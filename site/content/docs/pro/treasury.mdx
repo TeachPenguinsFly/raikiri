@@ -4,8 +4,7 @@ description: One view of balances across exchanges and wallets, guarded transfer
 ---
 
 
-The treasury shows where the desk's money is: every exchange account, every on-chain wallet, every open position, in one
-place and in dollars.
+`treasuryd` reads balances and positions from exchange accounts and on-chain wallets and reports them in USD.
 
 ## Balances
 
@@ -27,5 +26,5 @@ written to disk or logs. Transactions run as a dry run unless broadcasting is tu
 
 ## Rebalancing between accounts <Badge>in development</Badge>
 
-Keep each account funded for what it trades. Set a target balance or a range per account, and the treasury moves funds
-between exchanges and wallets when an account drifts out of it, through the same guarded transfer path.
+A target balance or range per account. When an account leaves its range, the treasury moves funds between exchanges
+and wallets through the guarded transfer path above.

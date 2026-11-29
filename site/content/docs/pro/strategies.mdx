@@ -3,14 +3,13 @@ title: Strategies and backtesting
 description: Run your own strategies in the raikiri kernel, backtest them on recorded history and paper trade on live data.
 ---
 
-Pro gives you the path from an idea to a live strategy: research data, a backtester, paper trading on live prices, and a
-runtime with the risk gate in front of every order. Your strategies stay yours: they are deployed privately and never
-shared.
+Pro adds a Python backtester, recorded research data and paper trading to the strategy runtime of the open framework.
+Client strategies are deployed privately.
 
 ## Run strategies
 
 Strategies are C++ classes in the framework's [strategy interface](/docs/guides/strategy), run by `strategyd` with
-one book across every venue. Each has its own limits, its own journal and its own controls in the desk.
+one book across every venue. Each strategy has its own limits and journal.
 
 ## Backtest in Python
 
@@ -42,15 +41,13 @@ class SmaCross(Algorithm):
 | Liquidation | a position past its liquidation price is liquidated at the bar it crosses |
 | Output | statistics, equity curve, trades and charts |
 
-A bar is simulated conservatively. A strategy decides at the bar's close and its orders are first tested on the next
-bar. Inside a bar, where the candle cannot say what came first, the order of events is the one least kind to the
-strategy.
+Orders placed at a bar's close are first tested on the next bar. Within a bar, where the candle does not say which came
+first, fills are resolved in the order least favourable to the strategy.
 
 ## Research data
 
-The desk records the venues it connects to, so history comes from the same feeds the strategies trade on. Recorded
-sessions are kept for research and replay.
+History is recorded from the same feeds the strategies trade on and kept for research and replay.
 
 ## Paper trading
 
-Before real money, a strategy runs on live prices with simulated fills. Results are kept per strategy.
+A strategy can run on live prices with simulated fills. Results are kept per strategy.
