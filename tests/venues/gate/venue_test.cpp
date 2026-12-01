@@ -1222,7 +1222,7 @@ TEST(GateMap, SpotTickersSeedTheTouchOfAQuietPair) {
     EXPECT_EQ((*rows)[1].contract, "FDUSD_USDT");
     EXPECT_EQ((*rows)[1].bid_price, "0.9953");
     EXPECT_EQ((*rows)[1].ask_price, "0.9954");
-    EXPECT_TRUE((*rows)[1].bid_qty.empty()); // spot tickers quote no sizes
+    EXPECT_TRUE((*rows)[1].bid_qty.empty());                               // spot tickers quote no sizes
     EXPECT_FALSE(map_touch((*rows)[1], table, UnixNanos{42}).has_value()); // not in the table
 
     const auto touch = map_touch((*rows)[2], table, UnixNanos{42});

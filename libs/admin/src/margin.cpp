@@ -247,8 +247,12 @@ void MarginDesk::read(std::string_view account, InstrumentId instrument, MarginD
         done(std::unexpected{fault_error(sent.error())});
         return;
     }
-    waiting_.push_back(
-        {.id = request.id, .target = std::move(*target), .instrument = instrument, .change = std::nullopt, .actor = {}, .done = std::move(done)});
+    waiting_.push_back({.id = request.id,
+                        .target = std::move(*target),
+                        .instrument = instrument,
+                        .change = std::nullopt,
+                        .actor = {},
+                        .done = std::move(done)});
 }
 
 void MarginDesk::set(std::string_view account,

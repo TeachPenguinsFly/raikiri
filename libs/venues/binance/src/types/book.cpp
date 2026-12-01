@@ -392,7 +392,7 @@ std::optional<BookSnapshot> DepthBook::snapshot(UnixNanos ts_event, UnixNanos ts
 }
 
 std::expected<std::span<const WireBookTicker>, WireError> parse_book_tickers(std::string_view body,
-                                                                            BookTickerBuffer& storage) {
+                                                                             BookTickerBuffer& storage) {
     return guarded([&]() -> std::expected<std::span<const WireBookTicker>, WireError> {
         auto array = session().open_array(body);
         if (!array.has_value()) {

@@ -45,8 +45,8 @@ struct SpotQuoteBuffer {
     std::array<WireBookTicker, 4096> rows{};
 };
 
-[[nodiscard]] std::expected<std::span<const WireBookTicker>, WireError>
-parse_spot_quotes(std::string_view body, SpotQuoteBuffer& storage);
+[[nodiscard]] std::expected<std::span<const WireBookTicker>, WireError> parse_spot_quotes(std::string_view body,
+                                                                                          SpotQuoteBuffer& storage);
 
 // a level is {p, s} on both the socket and the rest snapshot
 struct WireLevel {

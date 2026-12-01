@@ -1700,8 +1700,8 @@ int main(int argc, char** argv) {
             }
             if (seeds_touch) {
                 touch_seed.reopens(reopens, mono.ns);
-                const auto unquoted =
-                    touch_seed.take(mono.ns, [&sink](InstrumentId id) { return sink.socket_quoted(id); });
+                const auto unquoted = touch_seed.take(mono.ns,
+                                                      [&sink](InstrumentId id) { return sink.socket_quoted(id); });
                 if (!unquoted.empty()) {
                     if (adapter->data->seed_touch(unquoted)) {
                         RLOG_INFO("gatewayd[{}]: {} market(s) unquoted by the socket, asking rest for their touch",

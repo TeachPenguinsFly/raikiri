@@ -40,7 +40,7 @@ struct BookTickerBuffer {
 };
 
 [[nodiscard]] std::expected<std::span<const WireBookTicker>, WireError> parse_book_tickers(std::string_view body,
-                                                                                          BookTickerBuffer& storage);
+                                                                                           BookTickerBuffer& storage);
 
 struct WireLevel {
     std::string_view price;

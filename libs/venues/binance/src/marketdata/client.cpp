@@ -367,8 +367,8 @@ public:
             for (const auto id : unpriced) {
                 touch_due_.insert(id.packed);
             }
-            touch_in_flight_ =
-                state_->depth_rest.send(state_->builder.book_tickers(), [this](const net::RestResponse& response) { on_touch(response); });
+            touch_in_flight_ = state_->depth_rest.send(
+                state_->builder.book_tickers(), [this](const net::RestResponse& response) { on_touch(response); });
         } catch (...) {
             touch_in_flight_ = false;
         }

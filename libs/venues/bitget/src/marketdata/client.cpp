@@ -230,8 +230,8 @@ public:
             for (const auto id : unpriced) {
                 touch_due_.insert(id.packed);
             }
-            touch_in_flight_ =
-                rest_.send(builder_.tickers(state_->market, state_->product()), [this](const net::RestResponse& response) { on_touch(response); });
+            touch_in_flight_ = rest_.send(builder_.tickers(state_->market, state_->product()),
+                                          [this](const net::RestResponse& response) { on_touch(response); });
         } catch (...) {
             touch_in_flight_ = false;
         }
