@@ -17,6 +17,7 @@
 </p>
 
 <p align="center">
+  <a href="#requirements">Requirements</a> ·
   <a href="#quick-start">Quick start</a> ·
   <a href="#venues">Venues</a> ·
   <a href="ARCHITECTURE.md">How it works</a> ·
@@ -27,66 +28,25 @@
   <img src=".github/assets/terminal.png" alt="The raikiri terminal: one market's chart with every venue's price, the venues side by side and the order book" width="100%">
 </p>
 
-Most trading desks build the same plumbing before they can test an idea: exchange connections,
-symbol mapping, rate limits, order signing, bookkeeping. raikiri ships all of it, so you write only
-the strategy. A strategy is a plain C++ class, and it can stay closed source.
+## What it does
 
-## Features
+- Market data and order execution for 43 crypto venues through one interface.
+- A web terminal: one chart with every venue's price, quotes side by side, single or merged order books.
+- One market list across spot, perpetuals and options.
+- Candle history from one minute to one day, kept in PostgreSQL.
+- An options desk over Deribit, OKX, Bybit, Binance, Gate and Derive, with smile and term structure.
+- An order router that splits an order across venues by price after fees, plus TWAP and VWAP.
+- Strategies are C++ classes reading market data from shared memory on the same machine.
+- A risk check on every order and per-venue request budgets below the rate limits.
+- Python and C++ SDKs, a web API with an OpenAPI spec, Prometheus metrics.
 
-### All venues on one screen
+## Requirements
 
-The terminal draws every venue's price for a market on one chart and lists their quotes side by
-side, so you can see where a coin is cheaper. Beside them, the order book shows one venue's depth
-or all of them merged.
-
-### Every market in one list
-
-Hover the market's name and every market opens, in spot, perpetual and options tabs, each coin
-with its name and icon. Coins listed on several venues come first, then the rest by 24-hour
-volume, so thin look-alike tickers end up at the bottom.
-
-<p align="center">
-  <img src=".github/assets/markets.png" alt="The market list with spot, perpetual and options tabs" width="560">
-</p>
-
-### Charts with history
-
-`candled` folds every trade the gateways see into one-minute candles in PostgreSQL. Whatever it
-missed, it fetches from each venue's public history, so a chart opens with days of bars, from one
-minute to one day.
-
-### Options from six exchanges
-
-The options desk merges the chains of Deribit, OKX, Bybit, Binance, Gate and Derive, and shows
-the volatility smile and term structure beside them.
-
-<p align="center">
-  <img src=".github/assets/options.png" alt="The options desk" width="100%">
-</p>
-
-### Smart order routing
-
-A strategy can hand a large order to the router, which splits it across venues by price after
-fees. No part of it goes deeper into a book than planned. TWAP and VWAP are there too.
-
-<p align="center">
-  <img src=".github/assets/routing.svg" alt="One order split across four venues" width="100%">
-</p>
-
-### Very fast
-
-A price reaches your strategy in under a microsecond (gateways and strategies run on one machine
-and share memory, so nothing goes over a network).
-
-### Safe by default
-
-Every order passes a risk check, and API keys never appear on a command line. Each venue gets a
-request budget below its rate limit, so you don't get banned.
-
-### Open to your own tools
-
-Programs on other machines trade through the Python and C++ SDKs. There is also a web API with an
-OpenAPI spec, and Prometheus metrics.
+- Linux or macOS
+- A C++23 compiler: GCC 14, Clang 18 or a current Xcode
+- CMake 3.28+, Ninja, Conan 2
+- Node.js 22 for the terminal
+- Docker, only for chart history (PostgreSQL)
 
 ## Quick start
 
@@ -97,10 +57,10 @@ make deps && make build
 make up
 ```
 
-The terminal opens at <http://127.0.0.1:5173>. Market data needs no API keys. `make up` starts every venue;
-`make up VENUES="binance bybit"` starts only those, and `make venues` lists the names. You need CMake,
-Ninja, Conan 2 and a C++23 compiler. To keep chart history, run `make dup` instead, which also
-starts PostgreSQL in Docker, and `make web` beside it for the terminal.
+The terminal opens at <http://127.0.0.1:5173>. Market data needs no API keys.
+
+- `make up VENUES="binance bybit"` starts only those venues; `make venues` lists the names.
+- `make dup` also starts PostgreSQL in Docker for chart history; run `make web` beside it for the terminal.
 
 ## Venues
 
