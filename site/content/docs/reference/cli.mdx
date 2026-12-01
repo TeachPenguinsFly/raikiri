@@ -53,7 +53,8 @@ replay <dir> [--prefix <name>] [--stats]
 | `make deps` | installs C++ dependencies with Conan |
 | `make build` | builds with the `dev-asan` preset |
 | `make test` | runs tests under ASan and UBSan; `PRESET=dev-tsan` for ThreadSanitizer |
-| `make up`, `make down` | starts and stops the local stack |
+| `make up`, `make down` | starts and stops the local stack; `VENUES="binance bybit"` starts only those |
+| `make venues` | lists the venue names `VENUES` takes |
 | `make dup` | the local stack with PostgreSQL |
 | `make web` | the terminal on :5173 |
 | `make demo` | the simulated venue end to end |

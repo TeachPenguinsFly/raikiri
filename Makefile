@@ -24,7 +24,7 @@ else
 endif
 DEPS_DIR := build/deps/$(shell echo $(BUILD_TYPE) | tr '[:upper:]' '[:lower:]')
 
-.PHONY: deps configure build test bench demo up dup web down fmt clean db-up db-down db-migrate db-shell
+.PHONY: deps configure build test bench demo up venues dup web down fmt clean db-up db-down db-migrate db-shell
 
 deps:
 	conan install . --output-folder=$(DEPS_DIR) --build=missing \
@@ -43,6 +43,9 @@ test: build
 up: build
 	@mkdir -p $${RAIKIRI_DATA_DIR:-/tmp/raikiri-dev}
 	PRESET=$(PRESET) ./scripts/dev_up.sh
+
+venues:
+	@./scripts/dev_up.sh --list
 
 dup: build db-up db-migrate
 	@mkdir -p $${RAIKIRI_DATA_DIR:-/tmp/raikiri-dev}

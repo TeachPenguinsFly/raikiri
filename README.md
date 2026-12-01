@@ -97,7 +97,8 @@ make deps && make build
 make up
 ```
 
-The terminal opens at <http://127.0.0.1:5173>. Market data needs no API keys. You need CMake,
+The terminal opens at <http://127.0.0.1:5173>. Market data needs no API keys. `make up` starts every venue;
+`make up VENUES="binance bybit"` starts only those, and `make venues` lists the names. You need CMake,
 Ninja, Conan 2 and a C++23 compiler. To keep chart history, run `make dup` instead, which also
 starts PostgreSQL in Docker, and `make web` beside it for the terminal.
 

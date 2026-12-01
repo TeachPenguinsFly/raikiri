@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # make up                          # every venue, with the spot legs that pair
-# make up VENUES="bybit gate"      # just these
+# make up VENUES="bybit gate"      # just these, each with its spot leg; commas work too
+# make up VENUES=bybit SPOT=none   # the perpetuals alone
 # make up VENUES="deribit-opt"     # options only
+# make venues                      # the names VENUES takes
 # credentials (scripts/credentials.env) and postgres (RAIKIRI_PG_DSN) are optional
 
 set -uo pipefail
@@ -20,6 +22,31 @@ export RAIKIRI_DATA_DIR="${RAIKIRI_DATA_DIR:-/tmp/raikiri-dev}"
 source "$(dirname "$0")/../deploy/venue_args.sh" || exit 1
 # empty means every listing; set SYMBOLS_<venue> to narrow one
 declare -A SYMBOLS=()
+
+ALL_VENUES="binance bybit okx gate kucoin bingx xt mexc hyperliquid bitget htx bitfinex kraken weex aster grvt lighter backpack cryptocom blofin apex edgex dydx phemex extended pacifica lbank bitunix toobit deribit deribit-opt derive derive-opt arcus ostium paradex vest bullish ondoperps polymarketperps okx-opt bybit-opt binance-opt gate-opt upbit bithumb bitstamp"
+
+if [[ "${1:-}" == --list ]]; then
+    echo "perpetuals and the venues' own markets:"
+    echo "  $ALL_VENUES" | fold -s -w 100 | sed '2,$s/^/  /'
+    echo "with a spot leg (started beside the perpetual, or alone as <venue>-spot):"
+    echo "  $SPOT_CAPABLE" | fold -s -w 100 | sed '2,$s/^/  /'
+    echo "also: hyperliquid-hip3, <venue>-fut"
+    exit 0
+fi
+
+# a name is a venue, or a venue and its market: bybit, bybit-spot, bybit-opt
+VENUES="${VENUES//,/ }"
+SPOT="${SPOT-auto}"
+[[ "$SPOT" != auto && "$SPOT" != none ]] && SPOT="${SPOT//,/ }"
+unknown=""
+for venue in ${VENUES:-} $([[ "$SPOT" == auto || "$SPOT" == none ]] || echo "$SPOT"); do
+    [[ " $ALL_VENUES " == *" ${venue%%-*} "* ]] || unknown+=" $venue"
+done
+if [[ -n "$unknown" ]]; then
+    echo "no such venue:$unknown" >&2
+    echo "make venues lists the names" >&2
+    exit 2
+fi
 
 [[ -x "$BIN/gatewayd/gatewayd" ]] || { echo "build first: make build PRESET=$PRESET"; exit 1; }
 
@@ -58,10 +85,9 @@ if [[ -f "$ENV_FILE" && -z "${RAIKIRI_SECRETS_RESOLVED:-}" ]] && grep -q "^[A-Z_
     echo "op is not on PATH — running public only" >&2
 fi
 
-VENUES="${VENUES:-binance bybit okx gate kucoin bingx xt mexc hyperliquid bitget htx bitfinex kraken weex aster grvt lighter backpack cryptocom blofin apex edgex dydx phemex extended pacifica lbank bitunix toobit deribit deribit-opt derive derive-opt arcus ostium paradex vest bullish ondoperps polymarketperps okx-opt bybit-opt binance-opt gate-opt upbit bithumb bitstamp}"
+VENUES="${VENUES:-$ALL_VENUES}"
 
 # spot follows VENUES; SPOT=none for none, SPOT="okx bybit" for exactly these
-SPOT="${SPOT-auto}"
 if [[ "$SPOT" == auto ]]; then
     SPOT="$(spot_accounts_for "$VENUES")"
 elif [[ "$SPOT" != none ]]; then

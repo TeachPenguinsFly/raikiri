@@ -106,8 +106,19 @@ make web     # terminal on :5173
 Starting all venues opens a lot of sockets. Pass a list to start a few:
 
 ```sh
-VENUES="binance bybit okx hyperliquid" make up
+make up VENUES="binance bybit okx hyperliquid"
 ```
+
+Each venue in the list starts with its spot market where it has one. To choose markets yourself:
+
+```sh
+make venues                              # the names VENUES takes
+make up VENUES=bybit SPOT=none           # perpetuals only
+make up VENUES="bybit-spot deribit-opt"  # one market of a venue
+make up VENUES=binance,okx               # commas work too
+```
+
+A name that is not a venue stops the start with an error.
 
 ## Stop
 

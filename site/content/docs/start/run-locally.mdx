@@ -37,7 +37,8 @@ Everything lives under `RAIKIRI_DATA_DIR`, by default `/tmp/raikiri-dev`.
 | `RAIKIRI_DATA_DIR` | `/tmp/raikiri-dev` | data, logs and segments |
 | `RAIKIRI_CONFIG_DIR` | `config` | where `venues.yaml` (rate limits) lives |
 | `RAIKIRI_PG_DSN` | unset | PostgreSQL; set by `make dup` |
-| `VENUES` | all | space-separated venues to start |
+| `VENUES` | all | venues to start, separated by spaces or commas; `make venues` lists them |
+| `SPOT` | `auto` | spot markets beside the perpetuals: `auto` for each listed venue that has one, `none`, or a list |
 | `PORT`, `STREAM_PORT`, `WEB_PORT` | 8787, 8788, 5173 | ports |
 | `PRESET` | `dev-asan` | CMake preset the binaries come from |
 
