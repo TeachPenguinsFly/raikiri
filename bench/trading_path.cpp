@@ -125,6 +125,8 @@ public:
         return out;
     }
 
+    [[nodiscard]] bookrisk::NotionalReading notional(bookrisk::BookId) const override { return {}; }
+
     [[nodiscard]] bookrisk::BalanceReading balances() const override { return {}; }
 
     std::vector<bookrisk::BookId> books{k_book};
