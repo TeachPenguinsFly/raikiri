@@ -3,7 +3,7 @@ title: Releases
 description: Versioning, compatibility and where to get binaries.
 ---
 
-raikiri follows [semantic versioning](https://semver.org). The current version is **0.1.0-beta.1**.
+raikiri follows [semantic versioning](https://semver.org). The current version is **0.1.0**.
 
 Until 1.0 any minor release may change the API or a shared-memory layout, and its notes say so. A gateway and a kernel
 built with different shared-memory layouts refuse to attach rather than misread each other.
@@ -11,6 +11,17 @@ built with different shared-memory layouts refuse to attach rather than misread 
 Every push to master that passes the build publishes Linux x86-64 binaries. A new version gets its own release and tag;
 any other push replaces the `edge` pre-release. See
 [RELEASES.md](https://github.com/TeachPenguinsFly/raikiri/blob/master/RELEASES.md) for what each release changed.
+
+## 0.1.0
+
+The first stable release.
+
+- Rebuilt terminal: combined order book, trades tape, chart indicators, options desk over six venues.
+- One-minute candle history with backfill, served at `/v1/candles`.
+- `apid` client API with Python and C++ SDKs.
+- Order entry on ApeX, leverage and margin mode on four venues, bracket and stop orders.
+- Books, a risk page and an order audit trail.
+- CI on GCC 14, Clang 18 and macOS; Linux x86-64 binaries published from CI.
 
 ## 0.1.0-beta.1
 
