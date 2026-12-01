@@ -119,7 +119,7 @@ TEST(Malformed, Kucoin) {
                     static SpotSymbolBuffer storage;
                     (void)parse_spot_symbols(f, storage);
                 }},
-               {"rest_spot_all_tickers.json",
+               {"rest_spot_all_tickers*.json",
                 [](std::string_view f) {
                     static SpotTickerBuffer storage;
                     (void)parse_spot_tickers(f, storage);

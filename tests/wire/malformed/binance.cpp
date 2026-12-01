@@ -75,6 +75,11 @@ TEST(Malformed, Binance) {
                     static LevelBuffer storage;
                     (void)parse_depth_snapshot(f, storage);
                 }},
+               {"*rest_book_tickers.json",
+                [](std::string_view f) {
+                    static BookTickerBuffer storage;
+                    (void)parse_book_tickers(f, storage);
+                }},
                {"rest_exchange_info.json",
                 [](std::string_view f) {
                     static InstrumentBuffer storage;

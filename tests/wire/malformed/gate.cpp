@@ -102,6 +102,11 @@ TEST(Malformed, Gate) {
                     static SpotTickerBuffer storage;
                     (void)parse_spot_tickers(f, storage);
                 }},
+               {"rest_spot_tickers_touch.json",
+                [](std::string_view f) {
+                    static SpotQuoteBuffer storage;
+                    (void)parse_spot_quotes(f, storage);
+                }},
                {"rest_currency_pairs.json",
                 [](std::string_view f) {
                     static CurrencyPairBuffer storage;

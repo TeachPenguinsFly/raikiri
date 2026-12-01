@@ -107,12 +107,12 @@ TEST(Malformed, Bitget) {
                     (void)parse_rest_envelope(f);
                     (void)parse_tickers(f, storage);
                 }},
-               {"rest_tickers.json",
+               {"rest_tickers*.json",
                 [](std::string_view f) {
                     static TickerBuffer storage;
                     (void)parse_tickers(f, storage);
                 }},
-               {"rest_spot_tickers.json",
+               {"rest_spot_tickers*.json",
                 [](std::string_view f) {
                     static TickerBuffer storage;
                     (void)parse_tickers(f, storage);

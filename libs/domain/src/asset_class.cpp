@@ -70,6 +70,8 @@ constexpr auto k_curated = std::to_array<CuratedRow>({
     {VenueId::Hyperliquid, "mkts:USBOND", AssetClass::Equity, "TLT"},
     {VenueId::Hyperliquid, "PURR", AssetClass::Crypto, "PURR"},
     {VenueId::Hyperliquid, "PURR/USDC", AssetClass::Crypto, "PURR"},
+    {VenueId::Hyperliquid, "SPX", AssetClass::Crypto, "SPX"},
+    {VenueId::Hyperliquid, "STX", AssetClass::Crypto, "STX"},
     {VenueId::Hyperliquid, "para:2Y", AssetClass::Index, "US2Y"},
     {VenueId::Hyperliquid, "para:30Y", AssetClass::Index, "US30Y"},
     {VenueId::Kraken, "PF_BBUSD", AssetClass::Crypto, "BB"},

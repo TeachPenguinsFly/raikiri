@@ -46,7 +46,7 @@ TEST(Settings, TheCommittedVenueFileLoads) {
     EXPECT_EQ(bin_rest[1].match, std::vector<std::string>{"/api/v3/"});
 
     const auto& by = file->venues.at("bybit");
-    ASSERT_EQ(rest_limits(by).size(), 3U) << "bybit meters each endpoint";
+    ASSERT_EQ(rest_limits(by).size(), 4U) << "bybit meters each endpoint";
     EXPECT_LT(by.limits[2].max, by.limits[1].max) << "the transaction log is metered lower";
 
     for (const auto& name : {"binance", "bybit", "gate"}) {
