@@ -1,36 +1,98 @@
 ---
-title: Introduction
-description: raikiri is an open-source C++ framework for trading on crypto exchanges.
+title: Overview
+description: What raikiri is, the programs it is made of, who it is for and what state it is in.
 ---
 
-raikiri is a set of C++ programs that connect to crypto exchanges, normalise their market data into shared memory and
-send orders through a risk check. It runs on one Linux or macOS machine. A web terminal, an HTTP API and Python and
-C++ SDKs sit on top.
+raikiri is a set of C++23 programs for trading on crypto exchanges from one machine: a gateway per venue that turns
+the venue's feeds into fixed-point records in shared memory, a strategy process that reads those records and sends
+orders through a risk gate, and an HTTP and WebSocket API with a web terminal on top. This page describes the pieces,
+how they fit, and what has and has not been exercised.
 
-You write strategies as C++ classes, or trade from Python over the client API. raikiri handles exchange connections,
-symbol mapping, rate limits, order signing and bookkeeping.
+![The raikiri terminal: one market's chart with every venue's price, the venues side by side and the order book](/img/terminal.png)
 
-## Features
+## What it does
 
-| Area | Supported |
+A `gatewayd` process holds the connections to one venue and one market type, for example Bybit perpetuals or Deribit
+options. It loads the venue's instrument list, subscribes to quotes, depth, trades, funding and option greeks, and
+writes each message as a fixed-size record into a memory-mapped file that it alone owns. Prices are counts of the
+instrument's tick (its price step) and sizes are counts of its lot (its size step), both 64-bit integers. Every record
+carries the venue's timestamp and the local receive time.
+
+`strategyd` maps the gateways' files and runs strategies, which are C++ classes, on one thread. A strategy receives
+`on_bbo`, `on_trade`, `on_funding` and `on_order_event` callbacks and submits orders through a context object. Each
+order passes a duplicate guard and a per-book risk gate, is written to a journal, and then goes down a ring to the
+gateway, which signs it and sends it to the venue. Acknowledgements and fills come back on another ring.
+
+`admind` reads the same shared memory and serves it over HTTP and WebSocket on loopback. The terminal is a client of
+that API, and so is any script on the same machine. `apid` puts a signed, per-client API in front of `admind` for
+programs on other machines, and the Python and C++ SDKs speak to `apid`.
+
+Every process appends what it did to a binary journal. `persisterd` copies journals into PostgreSQL and `candled`
+folds trades into one-minute candles there. PostgreSQL is optional: without it the stack runs from memory and the
+journals alone.
+
+## The pieces
+
+| Program | Role |
 | :-- | :-- |
-| Market data | quotes, depth, trades, funding and option greeks from 43 venues: 29 spot, 40 perpetual, 1 dated futures, 6 options |
-| Order entry | 24 venues; WebSocket order entry on Binance, Bybit, OKX, Bitget, Gate, KuCoin, Hyperliquid and Lighter, REST elsewhere |
-| Signing | HMAC keys, EVM wallets (EIP-712 and agent wallets), Lighter's Schnorr key |
-| Risk | per-strategy notional, price band and open-order limits |
-| Routing | split an order across venues by price after fees; TWAP and VWAP |
-| Storage | binary journals per process, copied into PostgreSQL; one-minute candles |
-| Access | web terminal, admin API (OpenAPI), client API with Python and C++ SDKs, Prometheus metrics |
+| `gatewayd` | One per venue and market. Market data in, orders out, account pulls. |
+| `strategyd` | Strategies, order state, the risk gate, reconciliation against the venue. |
+| `admind` | Admin HTTP API on `127.0.0.1:8787` and the stream on `:8788`. |
+| `apid` | Client API for other machines: keys, HMAC signatures, idempotency, an audit log. |
+| `persisterd` | Tails one journal into PostgreSQL. |
+| `candled` | One-minute candles and funding history in PostgreSQL. |
+| `refd` | Optional reference price per asset across venues. |
+| `replay`, `auditcheck`, `symbolaudit`, `optcompare`, `reftop`, `launcher` | Tools: decode a journal, verify an audit chain, check symbol mapping, compare option data, watch reference prices, run the simulated demo. |
 
-## Get started
+[Architecture](/docs/concepts/architecture) explains how these talk to each other, and
+[What runs and where](/docs/start/run-locally) lists their ports and files.
 
-- [Quickstart](/docs/start/quickstart): build and run the terminal
-- [What runs and where](/docs/start/run-locally): processes, ports and files
-- [Write a strategy](/docs/guides/strategy)
-- [Trade from another machine](/docs/guides/client-api)
-- [Architecture](/docs/concepts/architecture)
+## What it is not
 
-## License
+raikiri is not a distributed system. Gateways and strategies exchange data through files mapped into memory, so they
+run on the same host. `apid` is the only program meant to take traffic from another machine, and it speaks plain HTTP
+that expects a TLS terminator in front of it.
 
-LGPL-3.0. A strategy that links raikiri can stay closed source; changes you distribute to raikiri itself are published
-under the same license. raikiri comes with no warranty. Trading can lose money.
+It is not a hosted service or a custodian. API keys and wallet keys stay where you put them and reach a gateway as
+references (`env:`, `file:`, `exec:`, `op://`), never as values on a command line.
+
+It does not round. A price or size from a venue that is not an exact multiple of the instrument's tick or lot is
+refused and counted as a format change. See [Instruments and money](/docs/concepts/instruments).
+
+It is not finished. The API and the shared-memory layout may change in any minor release before 1.0.
+
+## Who it is for
+
+The framework suits someone who wants to run their own strategies in C++ next to the market data, with the order
+path, risk checks and bookkeeping visible in the source. It also suits someone who only wants normalised market data
+from many venues on one machine, since market data needs no API keys. A Python user trades through the client API and
+its SDK; strategies that run inside `strategyd` are C++ only.
+
+## Status
+
+The current release is 0.1.0, dated 2026-12-01, with shared-memory layout version 16.
+
+Market data runs on 43 venues: spot on 29, perpetuals on 40, dated futures on 1 and options on 6. The repository
+contains order entry for 24 of them, over WebSocket on Binance, Bybit, OKX, Bitget, Gate, KuCoin, Hyperliquid and
+Lighter and over REST on the rest. The [venue table](/docs/venues) lists each one.
+
+Not every order path has run against a real account, and the capability table in the code does not record which
+have. Treat order entry on a venue as untested until you have placed and cancelled a small order there yourself. The
+simulated venue (`--venue=sim`) exercises the whole path without a network; see [Simulation](/docs/guides/simulation).
+
+CI builds and tests with GCC 14 and Clang 18 on Ubuntu 24.04 and with Apple Clang on macOS 15. Each green push to
+master publishes Linux x86-64 binaries.
+
+## Licence
+
+raikiri is licensed under LGPL-3.0. A strategy that links raikiri can stay closed source. Changes to raikiri itself
+that you distribute are published under the same licence. The software comes with no warranty, and trading can lose
+money.
+
+## Where to go next
+
+- [Installation](/docs/start/installation): toolchain, build presets, tests.
+- [Quickstart](/docs/start/quickstart): one venue with live data, then all of them.
+- [Architecture](/docs/concepts/architecture) and [Shared memory](/docs/concepts/shared-memory): how the processes fit.
+- [Life of an order](/docs/concepts/order-path): from `submit` to a fill and back.
+- [Write a strategy](/docs/guides/strategy).

@@ -1,0 +1,231 @@
+---
+title: Installation
+description: Install the toolchain, fetch dependencies with Conan, build with a CMake preset and run the tests.
+---
+
+raikiri builds from source with CMake presets, Ninja and Conan 2. This page covers the toolchain on macOS and Ubuntu
+24.04, what `make deps` and `make build` do, the four presets, the Docker build for Linux x86-64 and the build
+failures the repository documents.
+
+## Prerequisites
+
+| Tool | Version | Used for |
+| :-- | :-- | :-- |
+| C++ compiler | GCC 14, Clang 18 with libc++, or Apple Clang 17 | C++23 |
+| CMake | 3.28 or newer | `CMakePresets.json` sets this minimum |
+| Ninja | any | the presets' generator |
+| Conan | 2.x | third-party libraries; CI installs `conan~=2.31` |
+| bash | 4 or newer | `make up` only: `deploy/venue_args.sh` uses associative arrays |
+| Node.js | 22 or newer | the terminal in `frontend/` |
+| Docker | any | optional: PostgreSQL for chart history, and the Linux build |
+
+<Tabs items={["macOS", "Ubuntu 24.04"]}>
+<Tab value="macOS">
+
+```sh
+xcode-select --install
+brew install cmake ninja conan node bash
+```
+
+The Conan profile `profiles/macos-appleclang` declares Apple Clang 17 on arm64 and points at `/usr/bin/clang++`.
+Conan does not check that the installed compiler is that version, so an older Xcode builds with the wrong assumption
+and fails later.
+
+</Tab>
+<Tab value="Ubuntu 24.04">
+
+```sh
+sudo apt install -y g++-14 cmake ninja-build pipx
+pipx install conan
+curl -fsSL https://deb.nodesource.com/setup_22.x | sudo bash -   # Ubuntu's own nodejs is 18
+sudo apt install -y nodejs
+```
+
+The default profile on Linux is `profiles/linux-gcc14`, which calls `gcc-14` and `g++-14` by name. To build with
+Clang instead, install `clang-18 libc++-18-dev libc++abi-18-dev libclang-rt-18-dev` and pass
+`PROFILE=profiles/linux-clang18` to `make deps`.
+
+</Tab>
+</Tabs>
+
+## Build
+
+<Steps>
+<Step>
+
+### Clone
+
+```sh
+git clone https://github.com/TeachPenguinsFly/raikiri.git
+cd raikiri
+```
+
+</Step>
+<Step>
+
+### Fetch dependencies
+
+```sh
+make deps
+```
+
+This runs `conan install` with the profile for your OS and writes a CMake toolchain file to
+`build/deps/<build type>/`. Libraries Conan Center has no binary for are compiled locally (`--build=missing`), so the
+first run can take several minutes. The dependencies are listed in `conanfile.py`: Boost (Asio and Beast, header
+only), OpenSSL, simdjson, glaze, fmt, quill, sbepp, crc32c and libpqxx, plus GoogleTest and Google Benchmark for the
+tests.
+
+The build type follows the preset. `dev-asan` and `dev-tsan` share the `debug` dependencies; `rel` and `bench` each
+need their own `make deps PRESET=...` run.
+
+</Step>
+<Step>
+
+### Compile
+
+```sh
+make build
+```
+
+The first call configures with `cmake --preset dev-asan`, then builds every target. Binaries land in
+`build/<preset>/apps/<name>/<name>`, for example `build/dev-asan/apps/gatewayd/gatewayd`.
+
+</Step>
+</Steps>
+
+## Verify
+
+Every program prints its version and usage without touching the network:
+
+```sh
+build/dev-asan/apps/gatewayd/gatewayd --version
+build/dev-asan/apps/gatewayd/gatewayd --help
+```
+
+`--version` prints `raikiri` followed by the contents of the `VERSION` file. Then run the unit tests:
+
+```sh
+make test
+```
+
+`make test` builds and runs `ctest --preset dev-asan`. The test preset prints output only for failing tests and
+treats "no tests found" as an error.
+
+## Build presets
+
+`PRESET` selects the preset for `make deps`, `make build`, `make test` and `make up`. The default is `dev-asan`.
+
+| Preset | Build type | Extra settings | Dependencies in | Tests |
+| :-- | :-- | :-- | :-- | :-- |
+| `dev-asan` | Debug | AddressSanitizer and UndefinedBehaviorSanitizer | `build/deps/debug` | yes |
+| `dev-tsan` | Debug | ThreadSanitizer | `build/deps/debug` | yes |
+| `rel` | RelWithDebInfo | none | `build/deps/relwithdebinfo` | yes |
+| `bench` | Release | warnings are not errors | `build/deps/release` | no test preset |
+
+Sanitizer builds are several times slower than `rel`. They are the right default for development and a poor choice
+for running every venue at once. For that, build `rel`:
+
+```sh
+make deps PRESET=rel
+make build PRESET=rel
+```
+
+The CMake cache variables behind the presets can also be set by hand at configure time.
+
+| Variable | Default | Meaning |
+| :-- | :-- | :-- |
+| `RAIKIRI_SANITIZE` | empty | Sanitizers, such as `address,undefined` or `thread`. Empty builds without any. |
+| `RAIKIRI_WERROR` | `ON` | Treat warnings as errors. `OFF` turns it off. |
+| `RAIKIRI_PCH` | `ON` | One precompiled header across first-party targets. `OFF` exposes includes the header hides. |
+| `RAIKIRI_BUILD_TESTS` | `ON` at top level | Build unit tests. |
+| `RAIKIRI_BUILD_BENCH` | `ON` | Build benchmarks. |
+| `RAIKIRI_MARCH` | empty | Explicit `-march` target. Empty uses the compiler default; `native` is refused. |
+| `RAIKIRI_CCACHE` | `OFF` | Compile through ccache when it is installed. |
+
+## Build one target
+
+```sh
+cmake --build --preset dev-asan --target gatewayd
+cmake --build --preset dev-asan --target gatewayd admind
+```
+
+`make demo` builds `launcher`, `gatewayd` and `strategyd` with the `bench` preset and runs the simulated venue for ten
+seconds. See [Simulation](/docs/guides/simulation).
+
+## Run tests
+
+```sh
+make test                   # ASan and UBSan
+make test PRESET=dev-tsan   # ThreadSanitizer
+ctest --preset dev-asan -R journal   # tests whose name matches a pattern
+```
+
+The unit tests need no network and no credentials: venue adapters are tested against recorded fixtures under
+`tests/venues`. Integration tests that need PostgreSQL use a separate database so test rows never appear as
+positions:
+
+```sh
+make db-up          # postgres:16 in Docker
+make db-test-up     # creates raikiri_test and applies sql/migrations
+```
+
+`make fmt` formats every tracked `.hpp` and `.cpp` file. CI pins clang-format 18, and other versions format
+differently.
+
+## Build Linux binaries in Docker
+
+`deploy/build-linux.sh` builds x86-64 binaries inside an Ubuntu 24.04 image with GCC 14 and Conan 2.32, whatever the
+host is:
+
+```sh
+deploy/build-linux.sh
+TARGETS="gatewayd strategyd" deploy/build-linux.sh
+```
+
+It builds `RelWithDebInfo` with `-march=haswell`, writes stripped binaries to `build/linux` and their debug info to
+`build/linux-debug`. Build output and the Conan cache live in Docker volumes, so a second run is incremental.
+
+| Variable | Default | Meaning |
+| :-- | :-- | :-- |
+| `TARGETS` | `gatewayd admind apid replay persisterd refd reftop` | Targets to build. `strategyd` and `candled` are not in the default list. |
+| `RAIKIRI_MARCH` | `haswell` | `-march` target. |
+| `OUT`, `DEBUG_OUT` | `build/linux`, `build/linux-debug` | Output directories. |
+| `SKIP_IMAGE` | `0` | `1` reuses the builder image already on the host. |
+| `JOBS` | `nproc` in the container | Parallel compile jobs. |
+
+Prebuilt Linux x86-64 binaries are also attached to each release on GitHub.
+
+## Common build failures
+
+CMake stops with `In-source builds are not allowed. Use a CMake preset.` when it is run from the source directory
+without a preset. Use `make build` or `cmake --preset <name>`.
+
+`cmake --preset rel` fails to find `build/deps/relwithdebinfo/conan_toolchain.cmake` when `make deps` ran for a
+different preset. Run `make deps PRESET=rel` first.
+
+On Ubuntu 24.04, sanitizer binaries can abort at start under the kernel's default address-space randomisation. CI
+lowers it before building:
+
+```sh
+sudo sysctl -w vm.mmap_rnd_bits=28
+```
+
+On macOS, Clang 16 from Xcode 16.2 crashes while compiling `tests/strategy/registry_test.cpp`. CI runs on macOS 15
+with the newest Xcode for that reason. Update Xcode rather than working around the file.
+
+Apple Clang can be killed for memory when many translation units compile at once. CI saw segmentation faults at three
+parallel jobs on a 7 GB machine and builds with two:
+
+```sh
+cmake --build --preset dev-asan --parallel 2
+```
+
+A libc++ older than the one in Apple Clang 17 or LLVM 20 hides `std::stop_token` behind an experimental switch. The
+top-level `CMakeLists.txt` detects this and adds `-fexperimental-library` by itself, so no action is needed, but
+linking raikiri into another project with such a toolchain needs the same flag there.
+
+## Related
+
+- [Quickstart](/docs/start/quickstart)
+- [Repository layout](/docs/start/layout)
+- [Technology](/docs/start/stack)

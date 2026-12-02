@@ -1,53 +1,124 @@
 ---
 title: What runs and where
-description: The processes make up starts, their ports, files and logs.
+description: The processes of a local stack, their ports, the files they write and the environment variables they read.
 ---
 
-`make up` runs `scripts/dev_up.sh`, which starts one process per venue plus the API server. `make dup` adds the
-PostgreSQL copiers.
+A local raikiri stack is a handful of processes on one host that find each other through files and loopback ports.
+This page lists what `make up` and `make dup` start, where each process listens, what it writes and which environment
+variables it reads.
 
 ## Processes
 
-| Process | Started by | Count | Listens on | What it does |
-| :-- | :-- | --: | :-- | :-- |
-| `gatewayd` | `make up` | one per venue and market | none | Holds the venue's sockets, writes its data to shared memory, sends orders |
-| `admind` | `make up` | 1 | `127.0.0.1:8787` HTTP, `:8788` WebSocket | Serves the terminal and your scripts |
-| terminal (Vite) | `make up`, `make web` | 1 | `127.0.0.1:5173` | The web UI |
-| `persisterd` | `make dup` | one per gateway | none | Copies each journal into PostgreSQL |
-| `candled` | `make dup` | 1 | none | One-minute candles, backfilled from venue history |
-| PostgreSQL | `make db-up` | 1 | `localhost:5432` | Docker `postgres:16`, database `raikiri` |
-| `strategyd` | you | per strategy set | `--port` | Runs strategies and the risk gate |
-| `apid` | you | 1 | `--port`, 8900 by default | Signed client API for other machines |
+`make up` runs `scripts/dev_up.sh`, which starts one `gatewayd` per account, then `admind`, then the terminal. An
+account is one venue and one market type; its name is the venue for perpetuals and the venue plus a suffix otherwise
+(`bybit`, `bybit-spot`, `deribit-opt`). `make dup` first starts PostgreSQL and applies the migrations, then runs the
+same script with `RAIKIRI_PG_DSN` set, which adds `persisterd` and `candled` and leaves the terminal to `make web`.
+
+| Process | Started by | Count | Listens on | Role |
+| :-- | :-- | :-- | :-- | :-- |
+| `gatewayd` | `make up` | one per account | nothing | Venue sockets, shared-memory records, order entry |
+| `admind` | `make up` | 1 | `127.0.0.1:8787` HTTP, `:8788` stream | Admin API for the terminal and local scripts |
+| terminal (Vite) | `make up`, `make web` | 1 | `127.0.0.1:5173` | Web UI, a client of `admind` |
+| `persisterd` | `make dup` | one per gateway journal | nothing | Copies a journal into PostgreSQL |
+| `candled` | `make dup` | 1 | nothing | One-minute candles and funding history |
+| PostgreSQL | `make db-up` | 1 | `localhost:5432` | Docker `postgres:16`, user, password and database `raikiri` |
+| `strategyd` | you | 1 | `--port`, off by default | Strategies, risk gate, order state |
+| `apid` | you | 1 | `127.0.0.1:8900` | Signed client API in front of `admind` |
+
+`strategyd` and `apid` are not started by the script. `strategyd` attaches to gateways by account name
+(`--gateway=bybit`) and runs for `--duration` seconds, which defaults to 10, so a long-running instance needs an
+explicit duration. `apid` needs a key file and a state directory. See [Write a strategy](/docs/guides/strategy) and
+[Client API](/docs/reference/client-api).
+
+## How they find each other
+
+Gateways do not listen on a port. Each one creates a shared-memory file named after its account in the runtime
+directory, and `strategyd`, `admind`, `candled` and `refd` map those files. The runtime directory is resolved in this
+order: `RAIKIRI_RUNTIME_DIR`, then `XDG_RUNTIME_DIR` with `/raikiri` appended, then `/tmp/raikiri-<uid>`.
+
+Journals, logs and the audit log live in the data directory, `RAIKIRI_DATA_DIR`. The start script sets it to
+`/tmp/raikiri-dev`. A program started by hand without the variable uses `raikiri-data` under its working directory, so
+export the variable when you start `strategyd` beside a `make up` stack.
 
 ## Files
 
-Everything lives under `RAIKIRI_DATA_DIR`, by default `/tmp/raikiri-dev`.
+In the runtime directory:
 
 | Path | Contents |
 | :-- | :-- |
-| `<venue>.log` | gateway log; on exit it prints instruments loaded and BBO, depth, trade and funding counts |
-| `admind.log` | API server log |
-| `journal/gatewayd-<venue>/` | the gateway's binary journal |
-| shared-memory segments | one per gateway, named after the venue; `make down` leaves them for inspection |
+| `shm/gw.<account>` | The gateway's shared-memory segment, 64 MiB. Removed on a clean exit. |
+| `shm/lease.<segment>.<role>` | Lock files that keep each command ring to one writer. |
+| `stats/<account>.json` | The gateway's counters, rewritten every 5 seconds. `admind` reads it for feed health. |
 
-## Environment
+In the data directory:
+
+| Path | Contents |
+| :-- | :-- |
+| `<account>.log` | Gateway log. The last line on exit holds the counts of everything it published. |
+| `admind.log`, `web.log`, `candled.log`, `persisterd-<account>.log` | Logs of the other processes the script starts. |
+| `journal/gatewayd-<account>/journal.NNNNNN.rj` | The gateway's journal segments, 256 MiB each, the newest eight sealed ones kept. |
+| `journal/strategyd/` | `strategyd`'s journal: order commands, order events, positions, PnL. |
+| `audit/` | Hash-chained audit streams, `audit/strategyd` among them. |
+| `books.jsonl` | The registry of books (order owners), shared by `admind` and `strategyd`. |
+
+[Journals and storage](/docs/concepts/journals) describes the journal and audit formats.
+
+## Environment variables read by the programs
+
+| Variable | Default | Read by | Meaning |
+| :-- | :-- | :-- | :-- |
+| `RAIKIRI_DATA_DIR` | `raikiri-data` | `gatewayd`, `strategyd`, `admind` | Journals, audit log, book registry. |
+| `RAIKIRI_RUNTIME_DIR` | see above | every program that maps a segment | Shared-memory segments and stats files. |
+| `RAIKIRI_CONFIG_DIR` | `config` under the working directory | `gatewayd` and others | Where `venues.yaml` and the other configuration files live. |
+| `RAIKIRI_PG_DSN` | unset | `admind`, `persisterd`, `candled` | PostgreSQL connection string. `--dsn` overrides it. `persisterd` refuses to start without one. |
+| `RAIKIRI_JOURNAL_RETAIN` | `8` | `gatewayd` | Sealed journal segments to keep. `0` keeps all. |
+| `RAIKIRI_LOG_REQUESTS` | unset | `gatewayd` | Any value logs every REST call with host, path, status and milliseconds. |
+| `RAIKIRI_BOOKS_FILE` | `books.jsonl` in the data directory | `admind`, `strategyd` | Book registry, when the two do not share a data directory. |
+| `OP_SERVICE_ACCOUNT_TOKEN` | unset | secret resolution | Lets `op://` secret references resolve without the 1Password desktop app. |
+
+The keys of `venues.yaml`, `risk.yaml` and `database.yaml` are in the
+[configuration reference](/docs/reference/configuration).
+
+## Variables read by the start script
+
+These are shell variables for `make up` and `make dup`, not read by the programs.
 
 | Variable | Default | Meaning |
 | :-- | :-- | :-- |
-| `RAIKIRI_DATA_DIR` | `/tmp/raikiri-dev` | data, logs and segments |
-| `RAIKIRI_CONFIG_DIR` | `config` | where `venues.yaml` (rate limits) lives |
-| `RAIKIRI_PG_DSN` | unset | PostgreSQL; set by `make dup` |
-| `VENUES` | all | venues to start, separated by spaces or commas; `make venues` lists them |
-| `SPOT` | `auto` | spot markets beside the perpetuals: `auto` for each listed venue that has one, `none`, or a list |
-| `PORT`, `STREAM_PORT`, `WEB_PORT` | 8787, 8788, 5173 | ports |
-| `PRESET` | `dev-asan` | CMake preset the binaries come from |
+| `VENUES` | every venue | Accounts to start, separated by spaces or commas. `make venues` lists the names. |
+| `SPOT` | `auto` | Spot markets to add: `auto` for each listed venue that has one, `none`, or a list of venues. |
+| `PRESET` | `dev-asan` | The build preset whose binaries are run. |
+| `PORT` | `8787` | `admind` HTTP port. |
+| `STREAM_PORT` | `PORT + 1` | `admind` stream port. |
+| `WEB_PORT` | `5173` | Terminal port. |
+| `WEB` | unset | `none` skips the terminal. `make dup` sets it. |
+| `UPSTREAM` | unset | `name=port`, passed to `admind --upstream` to forward `/v1/x/name/` to another local service. |
+| `SYMBOLS_<account>` | unset | Symbols for one gateway, with `-` in the account written as `_`. Unset streams every listing. |
 
-## Check a single venue
+Credentials are optional and live in `scripts/credentials.env` as `<VENUE>_API_KEY`, `<VENUE>_API_SECRET` and, where
+the venue needs one, `<VENUE>_PASSPHRASE`. The script passes them to the gateway as `env:` references, so the values
+never appear on a command line. Lines holding `op://` references are resolved once through `op run`.
+`scripts/credentials.env.example` shows the shape.
 
-```sh
-# one venue, one symbol, twenty seconds of live data, then a summary
-build/dev-asan/apps/gatewayd/gatewayd --venue=bybit --symbol=BTCUSDT --duration 20
-```
+## Per-venue gateway arguments
 
-If a venue renames a channel or stops publishing a stream, its count is zero. Unit tests against recorded fixtures
-will not notice that, the live count will.
+The script does not hard-code gateway flags. `deploy/venue_args.sh` maps an account name to its arguments: the market
+type from the suffix, the channel list (spot gateways take `bbo,trades` and no depth by default), an alternative feed
+where a venue has one, and WebSocket compression for the two option gateways where frames are large. The same file
+feeds the systemd units under `deploy/`, so a local stack and a deployed one start a venue the same way.
+
+## Caveats
+
+- Every gateway zeroes a 64 MiB segment at start, so that much memory is resident per gateway whatever the venue's
+  size.
+- The gateway keeps about 2 GiB of journal per account by default. On `/tmp` that can fill a small disk when every
+  venue runs for days.
+- A second `gatewayd` for an account that is already running exits with a segment error. A second writer on a
+  journal directory is refused the same way.
+
+## Related
+
+- [Quickstart](/docs/start/quickstart)
+- [Architecture](/docs/concepts/architecture)
+- [CLI reference](/docs/reference/cli) for every flag of every program.
+- [Running a gateway](/docs/guides/gateway)

@@ -1,49 +1,313 @@
 ---
 title: Run a gateway
-description: Start gatewayd for one venue, choose channels and pass credentials safely.
+description: Start gatewayd for one venue and market, choose channels and symbols, pass credentials by reference and read what it reports.
 ---
 
-A gateway is one venue and one market. Public market data needs no credentials.
+A gateway is one `gatewayd` process serving one venue and one market: Bybit perpetuals, Bybit spot and Bybit options
+are three gateways. This page covers every flag, how subscriptions are planned and spread over sockets, what the
+process writes while it runs, and what changes when you give it credentials.
+
+The gateway owns one shared-memory segment, a file other processes map to read its market data and send it orders.
+[Shared memory](/docs/concepts/shared-memory) describes the segment; [market data](/docs/concepts/market-data)
+describes the records in it.
+
+## Prerequisites
+
+- A built `gatewayd` ([quickstart](/docs/start/quickstart)).
+- `config/venues.yaml` reachable from the working directory, or `RAIKIRI_CONFIG_DIR` pointing at the directory that
+  holds it. Without the file the gateway still starts and logs that it runs unlimited. See
+  [rate limits](/docs/guides/rate-limits).
+- No credentials for public market data.
+
+## Start a gateway
+
+<Steps>
+<Step>
+
+### Pick the venue and market
+
+`--venue` takes an adapter name from the [venue table](/docs/venues). `--market` takes `spot`, `perp`, `future` or
+`option`. When you leave it out the gateway takes `perp` if the adapter serves perpetuals and `spot` otherwise. A
+market the adapter does not serve stops the process with `this adapter does not serve the <market> market`.
 
 ```sh
-# Bybit perpetuals, BTCUSDT only, twenty seconds, then a summary
 gatewayd --venue=bybit --market=perp --symbol=BTCUSDT --duration 20
 ```
 
+</Step>
+<Step>
+
+### Narrow it while you test
+
+`--symbol` and `--duration` keep a first run small: one instrument, twenty seconds, then the exit summary. Without
+`--symbol` the gateway subscribes the whole catalogue of that market, which on a large venue is thousands of streams.
+
+</Step>
+<Step>
+
+### Read the log
+
+Everything goes to stderr. The lines to look for, in order: the venue clock measurement, `<n> instruments loaded`,
+`subscribed to <n> instrument(s)`, and `up, segment <path>`. From the last line on, readers can attach.
+
+</Step>
+</Steps>
+
 ## Flags
 
-| Flag | Meaning |
-| :-- | :-- |
-| `--venue=<name>` | adapter name, such as `bybit`, `okx`, `hyperliquid` |
-| `--market=spot\|perp` | which market of the venue |
-| `--symbol=<sym>` | limit to one or more symbols (repeatable); default is every listed instrument |
-| `--channels=bbo,trades,depth,funding` | which streams to subscribe |
-| `--feed=<name>` | an adapter-specific feed variant |
-| `--duration <sec>` | exit after this long and print counts |
-| `--testnet` | the venue's test environment where it has one |
-| `--ws-deflate` | WebSocket compression where the venue supports it |
-| `--api-key`, `--api-secret`, `--passphrase` | credential references, see below |
+`gatewayd --help` prints the usage line and `--version` prints `raikiri <version>`. An argument the parser does not
+recognise is ignored without a message, so check the spelling of a flag that seems to have no effect.
+
+| Flag | Type | Default | Meaning |
+| :-- | :-- | :-- | :-- |
+| `--venue=<name>` | adapter name | `sim` | Which adapter to build. An unknown name exits with status 2. |
+| `--market=<m>` | `spot`, `perp`, `future`, `option` | `perp` if served, else `spot` | Which market of the venue. |
+| `--symbol=<sym>` | venue symbol, repeatable | every instrument | Subscribe only these. The match is exact against the venue's own spelling. |
+| `--channels=<list>` | comma list of `bbo`, `trades`, `depth`, `funding` | all four | Which streams to subscribe. `bbo` must be in the list. |
+| `--feed=<name>` | adapter-specific string | `market_data_feed` from `venues.yaml`, else the adapter's own | A feed variant, see below. |
+| `--duration <sec>` | seconds, separate argument | `0`, run until signalled | Exit after this long and print the summary. |
+| `--testnet` | switch | off | Use the venue's test environment. |
+| `--ws-deflate` | switch | off | Offer WebSocket compression on every socket. |
+| `--api-key=<ref>` | credential reference | none | The key, or the account identifier on venues that sign with a wallet. |
+| `--api-secret=<ref>` | credential reference | none | The secret or private key. |
+| `--passphrase=<ref>` | credential reference | none | The third credential on venues that need one. |
+
+`--duration` is the one flag written with a space; the others take `=`.
+
+The gateway also reads these environment variables.
+
+| Variable | Default | Meaning |
+| :-- | :-- | :-- |
+| `RAIKIRI_CONFIG_DIR` | `config` | Directory holding `venues.yaml`. |
+| `RAIKIRI_RUNTIME_DIR` | `$XDG_RUNTIME_DIR/raikiri`, else `/tmp/raikiri-<uid>` | Where segments (`shm/`) and stats files (`stats/`) live. |
+| `RAIKIRI_DATA_DIR` | `raikiri-data` | Root of the journal directory. |
+| `RAIKIRI_JOURNAL_RETAIN` | `8` | Journal segments kept per account. `0` keeps all. |
+| `RAIKIRI_LOG_REQUESTS` | unset | When set to anything, log every REST request with its status and duration. |
+| `RAIKIRI_<VENUE>_WS_SHARE` | `100` | Percent (1 to 100) of the venue's per-IP socket limits this process may use. |
+
+## Channels
+
+A channel is one kind of stream per instrument. `bbo` is the best bid and offer, `trades` the public prints, `depth`
+the order book ladder and `funding` the funding rate together with the mark price where the venue sends them on one
+stream.
+
+`--channels=bbo,trades` drops depth and funding. The quote cannot be dropped: a list without `bbo` is refused with
+`the quote cannot be dropped — name bbo alongside whatever else you want`, and an unknown name with
+`unknown channel '<name>' — bbo, trades, depth or funding`. Only the result of the `bbo` subscription decides whether
+an instrument counts as subscribed. A refused depth or trades subscription is tallied and the instrument stays.
+
+Channels and venue streams are not one to one. On Bybit the quote and the ladder share one `orderbook.` topic, so
+asking for both costs one subscription. Each [venue page](/docs/venues) lists what its adapter opens for each channel.
+
+## Feed variants
+
+`--feed` passes a string to the adapter, which decides what it means. It overrides `market_data_feed` in
+`config/venues.yaml`. Five adapters read it.
+
+| Adapter | Market | Value | Effect |
+| :-- | :-- | :-- | :-- |
+| `bybit` | option | comma-separated base coins | Which coins' options to load. Default `BTC,ETH,SOL,XRP,DOGE,MNT,XAUT`. |
+| `okx` | option | comma-separated families, such as `BTC-USD,ETH-USD_UM` | Which option families to load. Empty loads every one. |
+| `kucoin` | any | `uta` or `uta:<depth>` | Take the unified account's `obu` book channel in place of the classic topics. The default depth is `increment@10ms`. |
+| `hyperliquid` | perp | comma-separated HIP-3 dex names, or `all` | Load those builder-deployed dexes beside the main one. |
+| `derive` | any | underlyings | Which underlyings to load. |
+
+An adapter that does not read the value ignores it. KuCoin logs `unknown feed '<value>' — staying on the classic tree`
+for a value it does not know.
+
+## Symbol selection and the subscription plan
+
+The gateway loads the venue's catalogue before it subscribes, because adapters need tick and lot sizes to map frames.
+A failed load is retried with a logged wait. With `--symbol`, an instrument is kept when its venue symbol equals one of
+the values. If none match, the gateway exits with `no requested symbol matched the catalogue`.
+
+The order of subscription is not the catalogue's. A venue lists its oldest and busiest markets first, and a socket pool
+fills one socket before opening the next, so catalogue order would put every heavy market on the first socket. The
+gateway sorts instruments by an FNV-1a hash of the symbol, which spreads them over the pool the same way on every start.
+
+When the plan is larger than the venue lets one address hold, every instrument gets its quote before any gets a second
+channel. The room is the `ws_channels` figure when the venue has one, otherwise streams per socket times sockets, both
+from `venues.yaml`. If instruments times channels exceeds it, the gateway subscribes `bbo` for all of them first and
+then hands out depth, funding and trades until the pool refuses. A plan that fits subscribes each instrument's channels
+together.
+
+## Sockets, reconnects and compression
+
+A socket pool is the set of WebSocket connections one adapter holds to one venue host. Each subscription key is placed
+on the first connection that still has room, and a new connection is opened when none has. The pool stops at the
+socket ceiling and reports the key as unplaced; it does not drop a key silently. Outbound frames are paced per
+connection. Each connection resends only its own keys when it reopens, and only the books fed by that connection are
+invalidated, so one dropped socket does not send the whole catalogue back to a REST snapshot.
+
+The per-connection key limit, the socket ceiling and the send spacing come from `venues.yaml` when the venue has
+`ws_*` rows, and from values compiled into the adapter otherwise. [Rate limits](/docs/guides/rate-limits) explains the
+rows.
+
+Reconnects are budgeted per venue host, not per socket, so a refusing venue is not hammered by every socket at once.
+The constants are in `libs/net/include/raikiri/net/ws_backoff.hpp`.
+
+| Constant | Value | Meaning |
+| :-- | :-- | :-- |
+| Transport backoff | 1 s, doubling to 30 s | After a failed connect or a dropped socket. |
+| Refused backoff | 30 s, doubling to 600 s | After a handshake answered HTTP 429 or 418. A `Retry-After` header lengthens it, up to one hour. |
+| Jitter | the last quarter of the delay | Each delay is drawn between 75% and 100% of the step. |
+| Healthy | 60 s | A socket open this long with data received clears the failure streak. |
+| Handshake ceiling | 60 per 60 s per host | Applies whatever each socket's backoff allows. |
+| Probe | one at a time, 30 s timeout | While a host is failing, one handshake decides for all sockets waiting on it. |
+
+A socket sends a WebSocket ping every 20 s and treats 10 s without a pong as a dead connection, unless the adapter
+sets other values. Several venues ignore control frames for their idle timer, so their adapters also send the venue's
+own application ping.
+
+`--ws-deflate` makes every pool offer `permessage-deflate` in the handshake. The venue decides whether to accept, and
+a venue that does not support it answers without the extension.
 
 ## Credentials
 
-Credentials are passed as references and never as values. Anything on a command line is visible to every user on the
-host through `ps`.
+Credentials are passed as references, never as values, because a command line is visible to every user on the host
+through `ps`. The gateway logs where each credential comes from and never the value.
 
 | Reference | Reads from |
 | :-- | :-- |
-| `env:NAME` | an environment variable |
-| `file:/path` | a file |
-| `exec:command` | the output of a command |
-| `op://vault/item/field` | 1Password |
+| `env:NAME` | An environment variable. A bare string with no colon is read the same way. |
+| `file:/path` | A file. |
+| `exec:command` | The output of a command, run through `/bin/sh` with the environment intact. |
+| `op://vault/item/field` | 1Password. The gateway probes the `op` session first and refuses to start if it is unusable. |
+| `literal:value` | The value itself. Logged with a warning, meant for demos only. |
+
+Each resolver trims one trailing newline. A reference that is malformed stops the process with status 2, and one that
+is well-formed but does not resolve stops it with `credential reference did not resolve`.
 
 ```sh
-gatewayd --venue=bybit --market=perp \
-         --api-key=env:BYBIT_KEY --api-secret=op://trading/bybit/secret
+gatewayd --venue=okx --market=perp \
+         --api-key=env:OKX_KEY \
+         --api-secret=file:/run/secrets/okx_secret \
+         --passphrase='exec:op read op://trading/okx/passphrase'
 ```
 
-Keys are held in locked memory, zeroed on destruction and never copied.
+Resolved secrets are held in `config::Secret` (`libs/config/include/raikiri/config/secret.hpp`): a page-aligned
+512-byte buffer that is locked into memory with `mlock`, zeroed on destruction, and neither copyable nor movable, so a
+key lives in exactly one place. Only a salted fingerprint of a key is ever emitted. When `--api-key` is given the
+gateway also disables core dumps for the process.
 
-## What to check
+## Testnet
 
-On exit the gateway prints the instruments it loaded and its BBO, depth, trade and funding counts. A zero for a stream
-means the venue renamed a channel or stopped publishing it.
+`--testnet` is passed to the adapter, which switches hosts or, on a venue whose test environment shares the live host,
+a product type or header. These adapters act on it: `apex`, `arcus`, `aster`, `binance`, `bitget`, `blofin`, `bullish`,
+`bybit`, `cryptocom`, `deribit`, `dydx`, `extended`, `gate`, `grvt`, `hyperliquid`, `lighter`, `okx`, `pacifica`,
+`paradex` and `phemex`. For any other adapter read its `endpoints.hpp` before relying on the flag: KuCoin's, for
+example, states that the venue has no testnet, and its gateway would connect to production.
+
+A testnet is a separate exchange with its own instruments and its own keys. Live keys do not work there.
+
+## What a gateway writes
+
+The segment is created at `<runtime dir>/shm/gw.<account>` and is 64 MiB. The account name is the venue name for
+perpetuals, with `-spot`, `-fut` or `-opt` appended for the other markets: `bybit`, `bybit-spot`, `bybit-opt`. The
+catalogue is published into the segment before it is marked ready.
+
+The heartbeat is a monotonic timestamp the gateway stores in the segment header on every pass of its main loop.
+Readers treat the owner as dead when its process is gone or the heartbeat is stale, which is how a strategy learns that
+its market data has stopped rather than gone quiet.
+
+The journal is at `<data dir>/journal/gatewayd-<account>`, in segments of 256 MiB, flushed every 50 ms. The default
+retention of eight segments is 2 GiB per account. The gateway journals four record types: every instrument of the
+catalogue at load, funding updates, order events and connectivity changes. Quotes, depth and trades are not journaled
+by the gateway; they live in the segment. [Journals](/docs/concepts/journals) covers the format. A second process
+opening the same journal is refused with `journal open failed — another process is already writing it`, which is what
+you see when two gateways are started for one account.
+
+Every 5 s the gateway writes a statistics snapshot to `<runtime dir>/stats/<account>.json`: catalogue size,
+subscription tallies per channel, socket pool state, coverage (how many subscribed instruments were priced in the last
+60 s), REST usage per limit and per endpoint, clock offset and latency series. `admind` serves the same snapshots at
+`/cache/stats` and `/cache/stats/<account>`.
+
+## The exit summary
+
+On `SIGINT`, `SIGTERM` or the end of `--duration` the gateway stops its sockets, flushes the journal and logs a
+summary. First one line per REST endpoint it called:
+
+```txt
+gatewayd[{account}]: {endpoint} — {calls} calls
+gatewayd[{account}]: {endpoint} — {calls} calls, {refused} REFUSED (last status {status})
+```
+
+then any rate-limit header the venue returned, the statistics cost, and the counts:
+
+```txt
+gatewayd[{account}]: venue's own metering — {header} = {value} (read at {ns})
+gatewayd[{account}]: {n} stats snapshots, {us} us each on average
+gatewayd[{account}]: down — bbo={} depth={}({} levels) trades={} funding={} greeks={} ticker={} charges={} order-events={} refusals={} journal-pruned={} depth-coalesced={} touch-seeds={}
+```
+
+`touch-seeds` counts quotes taken from a REST call because the socket had not yet priced the instrument. `refusals`
+counts order errors, not refused subscriptions.
+
+## Run several gateways
+
+Start one process per venue and market. Each has its own segment, journal and stats file, named by account, so they do
+not collide.
+
+Gateways for the same venue share one IP address and therefore the venue's per-IP limits, but each process counts its
+own usage. For the socket rows, set `RAIKIRI_<VENUE>_WS_SHARE` on each process so the shares add up to at most 100:
+with `RAIKIRI_BINANCE_WS_SHARE=50` a gateway takes half of the socket ceiling, the per-IP subscription cap, the connect
+rate and the per-IP message rate. The REST budget has no such knob. Two gateways of one venue each spend the full
+figures in `venues.yaml`, so lower the `max` of shared REST rows when you run both.
+
+## Private mode
+
+A gateway becomes an order gateway when it is given both `--api-key` and `--api-secret`. Venues whose capability row
+sets `needs_passphrase` (OKX, Bitget, KuCoin) also need `--passphrase`; with a key and secret but no passphrase the
+adapter build fails. Without credentials the execution client declines to start, the gateway logs
+`market data only — <reason>` and carries on, and every order command it receives is rejected with
+`venue is running market-data only` so the order still reaches a terminal state. With credentials a failed start of
+order entry is fatal.
+
+Three things run in private mode that do not run otherwise.
+
+The command rings are served. Cancels are drained before creates on every pass, so a cancel is never queued behind a
+burst of new orders. [The order path](/docs/concepts/order-path) follows a command from the strategy to the venue.
+
+The private stream is opened. It carries acknowledgements, fills and, on some venues, position changes. Venues
+establish it in one of two ways, recorded in the capability row as `user_stream`. With `ListenKey` the adapter obtains
+a token over signed REST, puts it in the socket URL and renews it on a timer; Binance's key lapses at 60 minutes and
+the adapter renews every 30. With `AuthSubscribe` the adapter signs a login frame on an open socket and subscribes to
+the private channels after the venue confirms it.
+
+A reconciliation poller runs on its own thread with its own adapter instance, because adapters are single-threaded.
+Every 30 s it pulls positions, balances, open orders, funding charges and fills over REST and publishes them into the
+segment. It is the check on the private stream: an order that got no answer within `order_answer_timeout_ms` (15,000 ms
+by default, `0` disables the timeout) is reported as a gap, not as a rejection, and the next pull settles it. The pulls
+an adapter implements are listed per market in its capability row; a pull it lacks logs once that it is unavailable.
+
+## Verify
+
+A gateway is working when all of these hold.
+
+1. The log shows `up, segment <path>` and no `REFUSED` warning after `subscribed to <n> instrument(s)`.
+2. `<runtime dir>/stats/<account>.json` exists and its `taken_ns` advances every 5 s.
+3. In that file, coverage shows `priced_60s` close to `subscribed`. An instrument that is subscribed but never priced is
+   usually a halted market; many of them point at a channel the venue renamed.
+4. On exit, the `down` line shows non-zero counts for every channel you asked for. `funding=0` on a spot gateway is
+   expected.
+
+## Caveats
+
+- One gateway per account. A second one fails on the journal lock.
+- The gateway holds no state across restarts apart from the journal. On start it loads the catalogue again and every
+  book is rebuilt from the venue.
+- A reopened socket leaves its books unsynchronised until the venue sends a snapshot or the adapter reseeds them. The
+  pool logs each reopen with the number of keys it carried.
+- Malformed frames are dropped and counted; the gateway logs `dropped <n> malformed frame(s)` at the next statistics
+  tick and keeps running.
+- A full-catalogue start on a venue whose books are seeded over REST cannot finish seeding within one rate-limit
+  window. The books fill in over the following minutes while quotes are already live.
+- Option gateways can be held back by `option_account_mode` in `venues.yaml`: until the venue reports the configured
+  account mode, option orders that do not close a position are rejected with `option account mode differs from config`.
+
+## Related
+
+- [Rate limits](/docs/guides/rate-limits)
+- [Supported venues](/docs/venues)
+- [Command-line reference](/docs/reference/cli)
+- [Troubleshooting](/docs/reference/troubleshooting)

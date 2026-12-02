@@ -1,83 +1,296 @@
 ---
 title: Trade from another machine
-description: The signed client API and the Python and C++ SDKs.
+description: Start apid with an API key and place an order through it with the Python or C++ SDK.
 ---
 
+`apid` is the process that lets a program on another machine trade through a deployment. It sits in front of
+`admind`, which stays on loopback, and checks a signed API key on every call. This page takes you from a running
+deployment to a first order placed through an SDK, then covers streams, algos and the paper deployment that lets you
+try all of it without a venue.
 
-`apid` lets a program on another machine trade through a deployment. It sits in front of `admind`, which stays on
-loopback, and adds what an open port needs:
+Orders placed this way go to the client's own book and still pass the desk and `strategyd`'s risk gate. The full
+contract, every guard and every error code are in the [client API reference](/docs/reference/client-api).
 
-- API keys with HMAC request signing
-- per-key permissions (`read`, `trade`, `algo`), allowed accounts and symbols
-- rate limits and an IP allowlist
-- idempotency on every call that changes state
-- an audit log
+## Try it on the paper deployment first
 
-Orders still go through the desk and `strategyd`'s risk gate. The contract is
-[`schema/client-api.yaml`](https://github.com/TeachPenguinsFly/raikiri/blob/master/schema/client-api.yaml).
+The paper deployment starts a real `apid` in front of `examples/paper/paper_backend.py`, an in-memory stand-in for
+`admind` with a random-walk market that fills against itself. No venue is involved and the prices are made up. It needs
+only `apid` built and the Python SDK's environment.
+
+```sh
+cmake --build build/dev-asan --target apid     # or set RAIKIRI_APID to a binary
+cd sdk/python && uv sync && cd ../..
+uv run --project sdk/python python examples/paper/paper.py
+```
+
+It listens on `http://127.0.0.1:8900`, draws a new secret, and prints three lines to paste into another shell:
+
+```txt
+paper deployment is up. In another shell:
+
+export RAIKIRI_API_URL=...
+export RAIKIRI_API_KEY=...
+export RAIKIRI_API_SECRET=...
+```
+
+Nothing is kept between runs. With those three variables set, skip to [Place an order](#place-an-order). The paper
+backend's stand-in for the router slices over real time and is not the router: use it to learn the API, not to judge
+execution.
+
+## Prerequisites
+
+For a real deployment you need:
+
+- `admind` running on the same machine as `apid`, with at least one gateway attached that holds trading credentials
+  (see [Run a gateway](/docs/guides/gateway)).
+- PostgreSQL and `persisterd`, because order and fill history is read from the database. Without a database `admind`
+  answers those reads with 503.
+- `strategyd` with `--port`, and `admind` started with `--upstream strategyd=<port>`, for risk checks and declared
+  desk capital. Add `--joe <strategy id>` to `strategyd` if clients will run algos.
+- A TLS terminator if `apid` will be reached over a network. `apid` speaks plain HTTP.
+
+## Create a key
+
+<Steps>
+<Step>
+
+Draw a secret. `apid --new-secret` prints 64 hex characters and exits.
+
+```sh
+umask 077
+apid --new-secret > /etc/raikiri/client-secrets/acme-1
+```
+
+</Step>
+<Step>
+
+Write the key file. Start from `config/client-keys.example.json`. The file holds a reference to the secret, never the
+secret.
+
+```json title="client-keys.json"
+{
+  "keys": [
+    {
+      "id": "acme-1",
+      "client_id": "acme",
+      "secret": "file:/etc/raikiri/client-secrets/acme-1",
+      "permissions": ["read", "trade", "algo"],
+      "accounts": ["*"],
+      "symbols": ["BTC/*", "ETH/USDT"]
+    }
+  ]
+}
+```
+
+`accounts` and `symbols` must be listed; `"*"` means all. A key that should run algos needs `"accounts": ["*"]`,
+because the router picks venues across every account. Rate limits, the IP allowlist and `max_streams` are optional and
+described in the [key file reference](/docs/reference/client-api#the-key-file).
+
+</Step>
+<Step>
+
+Give the client the key id (`acme-1`) and the contents of the secret file over a channel you trust.
+
+</Step>
+</Steps>
+
+## Start apid
+
+```sh
+apid --keys client-keys.json --state-dir /var/lib/raikiri/apid
+```
+
+`--state-dir` holds the idempotency ledger (`ledger.jsonl`) and, unless `--audit` names another directory, the audit
+log. `apid` creates it if needed. By default `apid` listens on `127.0.0.1:8900` and talks to `admind` on
+`127.0.0.1:8787` and its stream on port `8788`.
+
+To serve other machines, keep `apid` on loopback behind a TLS terminator on the same host and name the terminator, so
+that the IP allowlist and the audit log see the real caller:
+
+```sh
+apid --keys client-keys.json --state-dir /var/lib/raikiri/apid --trust-proxy 127.0.0.1
+```
+
+Binding a non-loopback address directly needs `--plaintext-ok`, and then requests, including their signatures, cross
+the network unencrypted. Every flag is in the [command line reference](/docs/reference/cli#apid).
+
+After editing the key file, send `SIGHUP`. A file that fails to load leaves the keys in force as they were.
 
 ## Place an order
 
+Set the three variables the SDKs read:
+
+```sh
+export RAIKIRI_API_URL=https://trade.example.com    # http://127.0.0.1:8900 when unset
+export RAIKIRI_API_KEY=acme-1
+export RAIKIRI_API_SECRET="$(cat acme-1.secret)"
+```
+
 <Tabs items={["Python", "C++"]}>
 <Tab value="Python">
-```python
-from raikiri import Client
 
-client = Client()  # RAIKIRI_API_URL, RAIKIRI_API_KEY, RAIKIRI_API_SECRET
-btc = client.market.find("BTC/USDT", account="binance")
-order = client.orders.limit(btc, "buy", "0.001", "60000")
-print(client.orders.get(order.id).status)
+Install the package from the repository: `uv add ./sdk/python` or `pip install ./sdk/python`.
+
+```python title="examples/python/place_and_cancel.py (excerpt)"
+with connect() as client:
+    btc = client.market.find("BTC/USDT", account="binance")
+    quote = client.market.quote(btc)
+    price = (quote.bid * 9 / 10 // btc.tick_size) * btc.tick_size
+
+    ack = client.orders.limit(btc, "buy", btc.lot_size, price)
+    print(f"placed {ack.id} at {price}, market bid is {quote.bid}")
+
+    order = client.orders.get(ack.id)
+    print(f"status {order.status.value}, resting {order.leaves}")
+
+    client.orders.cancel(ack.id)
+    print(f"final status {client.orders.wait(ack.id).status.value}")
 ```
+
+`connect()` is the examples' helper around `Client()`. See the [Python SDK](/docs/guides/python-sdk).
+
 </Tab>
 <Tab value="C++">
-```cpp
-#include <raikiri/sdk/client.hpp>
-using namespace raikiri::sdk::literals;
 
+Inside the repository the examples are targets of the main build:
+`cmake --build build/dev-asan --target example_place_and_cancel`.
+
+```cpp title="examples/cpp/place_and_cancel.cpp (excerpt)"
 int main() {
-    auto client = *raikiri::sdk::Client::from_env();
-    auto btc = *client.market().find("BTC/USDT", "binance");
-    auto order = client.orders().limit(btc, raikiri::sdk::Side::Buy, "0.001"_d, "60000"_d);
+    auto client = connect();
+    const auto btc = need(client.market().find("BTC/USDT", "binance"));
+    const auto quote = need(client.market().quote(btc.instrument_id));
+    const auto price = (quote.bid * "0.9"_d).floor_to(btc.tick_size);
+
+    const auto ack = need(client.orders().limit(btc, Side::Buy, btc.lot_size, price));
+    std::printf("placed %s at %s, market bid is %s\n",
+                ack.client_order_id.c_str(),
+                price.str().c_str(),
+                quote.bid.str().c_str());
+
+    const auto order = need(client.orders().get(ack.client_order_id));
+    std::printf(
+        "status %s, resting %s\n", to_string(order.status).data(), order.leaves.value_or(Decimal{}).str().c_str());
+
+    (void)need(client.orders().cancel(ack.client_order_id));
+    const auto closed = need(client.orders().wait(ack.client_order_id));
+    std::printf("final status %s\n", to_string(closed.status).data());
 }
 ```
+
+`connect()` and `need()` come from `examples/cpp/common.hpp`. See the [C++ SDK](/docs/guides/cpp-sdk).
+
 </Tab>
 </Tabs>
 
-Both SDKs have the same surface: orders, algos with live progress, account, market data, the option chain, and streams
-that reconnect and resume from their last sequence number. Prices and quantities are exact decimals in both.
+The example places a limit order one lot in size at 90% of the bid, floored to the tick, so it rests without filling.
+A tick is the instrument's smallest price step and a lot its smallest size step; the instrument carries both.
 
-## Try it without a venue
+## Verify
 
-The paper deployment starts a real `apid` in front of an in-memory market with made-up prices. No venue and no money
-are involved.
+The program prints the order id and price, then `status` with the resting quantity, then a final status of `canceled`.
+Check the same from the server side:
 
-```sh
-cmake --build build/dev-asan --target apid
-cd sdk/python && uv sync && cd ../..
-uv run --project sdk/python python examples/paper/paper.py
-# listens on http://127.0.0.1:8900 and prints three export lines for another shell
+- `client.whoami()` returns the key's permissions and scope, which proves the signature is accepted.
+- On the server, `curl 'http://127.0.0.1:8787/v1/orders?book=client:acme'` against `admind` lists the order under the
+  client's book.
+- The audit log under the state directory has an `order.place` entry and an `order.cancel` entry for the key.
+
+An ack means the desk queued the order, not that a venue took it. Risk checks run in `strategyd` after the ack. If they
+refuse the order its status becomes `denied` and its `refusal` says why. Until a person declares the desk's capital,
+every new order is refused; see [Risk](/docs/concepts/risk).
+
+## Follow orders and fills on the stream
+
+One WebSocket carries the client's own events (orders, fills, positions, balances, algos) in a single sequence, and
+market data for the instruments you ask for.
+
+```python title="examples/python/stream_fills.py (excerpt)"
+with connect() as client:
+    btc = client.market.find("BTC/USDT", account="binance")
+    with client.stream(fills=True, positions=True) as stream:
+        stream.next(timeout=0.5)  # let the subscription land before trading
+        client.orders.market(btc, "buy", btc.lot_size)
+        client.orders.market(btc, "sell", btc.lot_size)
+
+        until = time.monotonic() + 5
+        while time.monotonic() < until:
+            event = stream.next(timeout=1)
+            if isinstance(event, Fill):
+                print(f"#{event.seq} fill {event.side.value} {event.qty} at {event.price}, fee {event.fee}")
+            elif isinstance(event, Position):
+                print(f"#{event.seq} position {event.symbol} {event.qty}, realized {event.realized}")
+            elif isinstance(event, Gap):
+                print(f"missed events ({event.reason}); refetch: {client.account.positions()}")
 ```
+
+Both SDKs reconnect with backoff, send their subscriptions again, and resume the sequenced channels from the last
+sequence number they saw. They also reconnect after three missed heartbeats. `apid` holds the last 65,536 events per
+client. If you were away for longer than that, or the server restarted, you receive a `Gap` and should refetch orders
+and positions over REST. Market channels carry the current value, so a slow reader gets fewer updates, not older ones.
+
+The `orders` channel does not carry a denial by the risk gate. Read the order over REST to see a `denied` status.
+
+## Run an algo
+
+An algo is a parent order that the router inside `strategyd` works by sending child orders: `twap` and `vwap` slice
+over a horizon, `pov` follows market volume, `sor` sends at once across venues. The key needs the `algo` permission and
+every account.
+
+```python title="examples/python/twap.py (excerpt)"
+with connect() as client:
+    algo = client.algos.twap("BTC/USDT", "buy", qty="0.2", horizon_s=20, slices=10)
+    print(f"started algo {algo.id}")
+
+    paused = False
+    for state in algo.watch(interval=1):
+        print(f"{state.status:9} {state.progress:6.1%} filled {state.filled} of {state.qty}, avg {state.avg_price}")
+        if not paused and state.progress >= 0.4:
+            paused = True
+            algo.pause()
+            print("paused; resuming")
+            algo.resume()
+```
+
+Parent orders live in `strategyd`'s memory. If it restarts, it forgets them: reads answer 410 `algo-lost`, the stream
+sends `algo_lost`, and the children remain ordinary orders and fills. How each algorithm slices and routes is on
+[the routing page](/docs/concepts/routing).
 
 ## Examples
 
-The same eight programs ship in Python and C++ under `examples/`:
+The same eight programs ship in Python and C++ under `examples/`.
 
 | Program | Shows |
 | :-- | :-- |
-| `place_and_cancel` | place a limit order, read it back, cancel it |
-| `stream_quotes` | quotes as they arrive |
-| `stream_fills` | your fills and position while an order trades |
-| `twap` | TWAP a large order, watch progress, pause and resume |
-| `sor_slippage` | smart-route an order and read its slippage against the arrival mid |
-| `option_chain` | one expiry's chain with greeks |
-| `market_maker` | requote on each book update with a position limit |
+| `place_and_cancel` | place a limit order, look at it, cancel it |
+| `stream_quotes` | print quotes as they arrive |
+| `stream_fills` | watch your own fills and position while an order trades |
+| `twap` | TWAP a large order, watch its progress, pause and resume it |
+| `sor_slippage` | smart-route an order and read its slippage against the mid on arrival |
+| `option_chain` | an expiry's chain with each strike's greeks |
+| `market_maker` | requote on each book update, with a position limit |
 | `stale_price_guard` | pull your orders when quotes stop arriving |
 
-The examples refuse any URL that is not loopback unless `RAIKIRI_EXAMPLES_LIVE=yes` is set.
+Run a Python one with `uv run --project sdk/python python examples/python/place_and_cancel.py`, and a C++ one from
+`build/dev-asan/examples/cpp/example_place_and_cancel`. These programs place orders. They refuse any URL whose host is
+not loopback unless `RAIKIRI_EXAMPLES_LIVE=yes` is set.
 
-## Things that differ from what the names suggest
+## Caveats
 
-- `amend` is a confirmed cancel followed by a new order, so it loses queue position.
-- A client's positions are folded from its own fills, not read from the venue, since a shared account's venue position
-  belongs to no one client.
-- Balances are per account: clients on one account see the same numbers.
+- `amend` is not a venue-side modify. `apid` cancels the order, waits up to 2 seconds for the cancel to be confirmed,
+  and places what remains under a new id. The order loses queue position and nothing rests between the two steps. If
+  the cancel is not confirmed in time the answer is 409 `amend-unconfirmed` and nothing new is placed. An order can be
+  replaced once.
+- Positions are folded from the client's own fills, not read from the venue. A shared account's venue position belongs
+  to no one client, so two clients on one account each see only what their own orders did.
+- Balances are per account. Clients sharing an account see the same numbers.
+- `OutcomeUnknown` (codes `outcome-unknown` and `backend-timeout`) means the call may have happened. The SDKs never
+  retry it. Look at your orders, and send the call again under a new idempotency key only if it did not happen.
+- A single order cancel is refused for an algo's child (`algo-child`); cancel the algo.
+- `apid` has no TLS. The C++ SDK verifies certificates on `https://` URLs, but its tests run on loopback in plain HTTP.
+
+## Related
+
+- [Client API reference](/docs/reference/client-api)
+- [Python SDK](/docs/guides/python-sdk) and [C++ SDK](/docs/guides/cpp-sdk)
+- [Routing](/docs/concepts/routing) and [Risk](/docs/concepts/risk)

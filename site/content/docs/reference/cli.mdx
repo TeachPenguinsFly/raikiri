@@ -1,101 +1,358 @@
 ---
 title: Command line
-description: Flags of gatewayd, strategyd, admind, apid, persisterd, candled, refd and replay.
+description: Synopsis, flags, environment variables and exit behaviour of every program under apps/, and the make targets.
 ---
 
-Every binary prints its version with `--version` and its usage with `--help`.
+raikiri is a set of separate programs that find each other through shared-memory segments and loopback ports. This
+page lists every program under `apps/` with its usage string, its flags as the argument parser reads them, the
+environment variables it reads and its exit status where the code is explicit. Build outputs land in
+`build/<preset>/apps/<name>/<name>`.
+
+The daemons log to stderr. `gatewayd`, `strategyd`, `admind`, `apid`, `persisterd` and `refd` print the version with
+`--version` (as `raikiri <version>`) and the usage string with `--help` or `-h`, and exit 0. Every environment variable
+is also listed in the [configuration reference](/docs/reference/configuration#environment-variables).
+
+Most of these parsers ignore an argument they do not recognise instead of failing; `apid` is the exception and exits
+with status 2. Check a flag's spelling against this page when a setting seems to have no effect.
 
 ## gatewayd
 
+One `gatewayd` connects to one venue and one market. It creates the account's shared-memory segment, loads the
+instrument catalogue, subscribes to market data and, when credentials are given, opens order entry. See
+[Run a gateway](/docs/guides/gateway).
+
 ```txt
-gatewayd --venue=bybit [--market=spot|perp] [--symbol=BTCUSDT] [--duration <sec>]
-         [--channels=bbo,trades,depth,funding] [--feed=<adapter feed>] [--testnet]
-         [--api-key=<ref>] [--api-secret=<ref>] [--passphrase=<ref>] [--ws-deflate]
+usage: gatewayd --venue=bybit [--market=spot|perp] [--symbol=BTCUSDT] [--duration <sec>]
+                [--channels=bbo,trades,depth,funding] [--feed=<adapter feed>] [--testnet]
+                [--api-key=<ref>] [--api-secret=<ref>] [--passphrase=<ref>] [--ws-deflate]
 ```
+
+| Flag | Type | Default | Meaning |
+| :-- | :-- | :-- | :-- |
+| `--venue=<name>` | string | `sim` | the venue adapter; an unknown name exits with status 2 |
+| `--market=<kind>` | `spot`, `perp`, `future` or `option` | `perp` if the venue has perpetuals, else `spot` | the market this gateway serves; a market the adapter does not serve exits with status 2 |
+| `--symbol=<symbol>` | string, repeatable | every listing | subscribe only to these exchange symbols |
+| `--channels=<list>` | comma list of `bbo`, `trades`, `depth`, `funding` | all | which market-data channels to subscribe; an unknown name exits with status 2 |
+| `--feed=<name>` | string | the adapter's feed | an adapter-specific feed; wins over `market_data_feed` in `venues.yaml` |
+| `--duration <sec>` | integer | 0 | stop after this many seconds; 0 runs until signalled |
+| `--testnet` | switch | off | use the venue's test network |
+| `--api-key=<ref>` | [secret reference](/docs/reference/configuration#secret-references) | none | the API key; giving one also disables core dumps |
+| `--api-secret=<ref>` | secret reference | none | the API secret |
+| `--passphrase=<ref>` | secret reference | none | the passphrase, on venues that have one |
+| `--ws-deflate` | switch | off | ask for WebSocket compression |
+
+The equals sign is part of the flag for all but `--duration`, which takes its value as the next argument.
+
+| Environment variable | Effect |
+| :-- | :-- |
+| `RAIKIRI_RUNTIME_DIR` | where the segment `shm/gw.<account>` and the stats snapshot are created |
+| `RAIKIRI_DATA_DIR` | the journal goes to `<data dir>/journal/gatewayd-<account>`; default `raikiri-data` |
+| `RAIKIRI_JOURNAL_RETAIN` | journal segments to keep per account; default 8 (2 GiB at 256 MiB each), `0` keeps all |
+| `RAIKIRI_CONFIG_DIR` | where `venues.yaml` is read from; default `config` |
+| `RAIKIRI_LOG_REQUESTS` | when set to anything, the REST request ledger logs verbosely |
+
+A missing or invalid `venues.yaml` is not fatal: the gateway logs a warning and runs without rate limits. Without
+credentials the gateway serves market data only. With credentials, a failure to start order entry exits with status 1,
+as do an unresolvable credential reference, a failed catalogue load, no requested symbol matching the catalogue and
+every subscription being refused. A malformed credential reference or an unusable 1Password CLI exits with status 2.
+`SIGINT` and `SIGTERM` stop it.
 
 ## strategyd
 
+`strategyd` attaches to one or more gateways, runs the registered strategies against one book, and passes every order
+through the risk gate. It optionally runs the order router (`joe`) and serves a loopback control port that `admind`
+forwards to. See [Write a strategy](/docs/guides/strategy).
+
 ```txt
-strategyd [--gateway=<account>]... [--duration <sec>] [--strategy-id=<n>]
-          [--strategy <type>[:<id>[:<name>[:<config>]]]]... [--port <n>]
-          [--risk <path>] [--joe <strategy id>] [--seed-capital <dollars>]
-          [--audit-fsync never|batch|entry] [--audit-retain-days <n>] [--restore-wait <sec>]
+usage: strategyd [--gateway=<account>]... [--duration <sec>] [--strategy-id=<n>]
+                 [--strategy <type>[:<id>[:<name>[:<config>]]]]... [--port <n>]
+                 [--risk <path>] [--joe <strategy id>] [--seed-capital <dollars>]
+                 [--audit-fsync never|batch|entry] [--audit-retain-days <n>] [--restore-wait <sec>]
 ```
 
-| Flag | Meaning |
+| Flag | Type | Default | Meaning |
+| :-- | :-- | :-- | :-- |
+| `--gateway=<account>` | string, repeatable | `sim` | an account to attach, such as `bybit` or `bybit-spot`. `--venue=` is accepted as the same flag. An unknown or repeated name exits with status 2 |
+| `--duration <sec>` | integer | 10 | how long to run. There is no value for running until signalled: pass a large number for a long-lived process |
+| `--strategy-id=<n>` | integer | 2 | the strategy id; id 1 is reserved for orders placed by hand |
+| `--strategy <spec>` | string, repeatable | none | a registered strategy type with optional id, name and config, separated by colons; `--strategy=<spec>` works too |
+| `--port <n>` | integer | 0 | the loopback control port; 0 serves none. `admind` reaches it with `--upstream strategyd=<n>` |
+| `--risk <path>` | path | `<config dir>/risk.yaml` | the limits file. A named file must load; the default one may be absent |
+| `--joe <strategy id>` | integer | 0 | the strategy id that runs routed parent orders; 0 leaves the router off |
+| `--seed-capital <dollars>` | decimal | none | a first desk capital figure. When only the `sim` gateway is attached it defaults to 1,000,000 |
+| `--audit-fsync <policy>` | `never`, `batch` or `entry` | `batch` | how often the audit log is flushed to disk; another word exits with status 2 |
+| `--audit-retain-days <n>` | integer | 0 | days of audit log to keep |
+| `--restore-wait <sec>` | integer | 120 | how long a book restored from the journal waits for a venue that has never reported a position before trading on it unconfirmed |
+
+| Environment variable | Effect |
 | :-- | :-- |
-| `--gateway` | an account to attach, repeatable |
-| `--strategy` | a registered strategy type, with optional id, name and config |
-| `--risk` | the limits file |
-| `--joe` | the strategy id that runs routed parent orders |
-| `--seed-capital` | a first capital figure if none has been declared |
-| `--audit-fsync` | how often the audit log is flushed to disk |
-| `--restore-wait` | how long to wait for the venue to confirm open orders after a restart |
+| `RAIKIRI_RUNTIME_DIR` | where gateway segments are looked for |
+| `RAIKIRI_DATA_DIR` | journal at `<data dir>/journal/strategyd` and audit log at `<data dir>/audit/strategyd`; default `raikiri-data` |
+| `RAIKIRI_CONFIG_DIR` | where the default `risk.yaml` is read from |
+
+On start it retries attaching each segment for 5 seconds (100 attempts, 50 ms apart) and then waits up to 10 seconds
+for each gateway's heartbeat. It exits with status 1 if a segment cannot be attached, if another `strategyd` already
+holds an account's command rings, if a gateway never sends a heartbeat, if every catalogue is empty, or if the journal,
+audit log or control port cannot be opened. With no `risk.yaml` at the default path and no `--risk`, it logs a warning
+and applies only the open-order and price-band defaults, with no notional limit. At the end of the run it prints a
+report to stdout.
 
 ## admind
 
+`admind` serves the [admin API](/docs/reference/admin-api): HTTP on one port and the WebSocket stream on another. It
+attaches read-only to every gateway segment it finds, rescans for new ones every 2 seconds, and reads history from
+PostgreSQL.
+
 ```txt
-admind [--address 127.0.0.1] [--port 8787] [--stream-port 8788]
-       [--upstream <name>=<port>]... [--dsn <postgres-dsn>]
-       [--stream-secret env:NAME|file:PATH|exec:CMD] [--audit-dir <dir>]
-       [--asset-marks <marks.json>] [--asset-cache <dir>]
-       [--asset-profiles <https-url>] [--asset-coin-images <https-url>] [--asset-stock-images <https-url>]
+usage: admind [--address 127.0.0.1] [--port 8787] [--stream-port 8788]
+              [--upstream <name>=<port>]...
+              [--dsn <postgres-dsn>]
+              [--stream-secret env:NAME|file:PATH|exec:CMD]
+              [--audit-dir <dir>]
+              [--asset-marks <marks.json>] [--asset-cache <dir>]
+              [--asset-profiles <https-url>] [--asset-coin-images <https-url>] [--asset-stock-images <https-url>]
 ```
+
+| Flag | Type | Default | Meaning |
+| :-- | :-- | :-- | :-- |
+| `--address <ip>` | string | `127.0.0.1` | the address both listeners bind |
+| `--port <n>` | integer | 8787 | the HTTP port |
+| `--stream-port <n>` | integer | HTTP port + 1 | the WebSocket port |
+| `--upstream <name>=<port>` | repeatable | none | forward `/v1/x/<name>/` to that loopback port. The name `strategyd` also carries `/v1/joe/` and `/v1/risk` |
+| `--dsn <dsn>` | string | `$RAIKIRI_PG_DSN` | the PostgreSQL connection string. Without one, history routes answer 503 |
+| `--stream-secret <ref>` | `env:`, `file:` or `exec:` reference | a random per-process secret | the key that signs stream tokens; at least 16 bytes. A literal value exits with status 2 |
+| `--audit-dir <dir>` | path | `<data dir>/audit` | where audit streams are read, and where `admind` writes its own under `admind/` |
+| `--asset-marks <file>` | path | none | the marks file that maps tickers to images |
+| `--asset-cache <dir>` | path | none | where fetched images are kept |
+| `--asset-profiles <url>` | `https://host[:port][/prefix]` | | the coin catalogue behind `GET /v1/assets/{symbol}` |
+| `--asset-coin-images <url>` | same form | | the host coin images are fetched from |
+| `--asset-stock-images <url>` | same form | | the host stock images are fetched from |
+
+| Environment variable | Effect |
+| :-- | :-- |
+| `RAIKIRI_PG_DSN` | the DSN when `--dsn` is absent |
+| `RAIKIRI_DATA_DIR` | default audit directory, books file and option settlement ledger; default `raikiri-data` |
+| `RAIKIRI_RUNTIME_DIR` | where gateway segments, the `ref.mid` segment and stats snapshots are looked for |
+| `RAIKIRI_BOOKS_FILE` | overrides the books file path |
+
+It exits with status 1 if either port cannot be bound and with status 2 on a bad `--stream-secret` or `--asset-*`
+value. Run one `admind` per set of gateways: a second one cannot place manual orders on a gateway the first already
+writes to.
 
 ## apid
 
+`apid` serves the [client API](/docs/reference/client-api) in front of `admind`.
+
 ```txt
-apid --keys <file> --state-dir <dir>
-     [--address 127.0.0.1] [--port 8900] [--workers 4]
-     [--admin-host 127.0.0.1] [--admin-port 8787] [--admin-stream-port 8788]
-     [--skew-ms 5000] [--trust-proxy <cidr>]... [--audit <dir>] [--plaintext-ok]
-apid --new-secret
+usage: apid --keys <file> --state-dir <dir>
+            [--address 127.0.0.1] [--port 8900] [--workers 4]
+            [--admin-host 127.0.0.1] [--admin-port 8787] [--admin-stream-port 8788]
+            [--skew-ms 5000] [--trust-proxy <cidr>]... [--audit <dir>] [--plaintext-ok]
+       apid --new-secret
+SIGHUP reloads the key file. apid speaks plain http: put a tls terminator in front, and bind
+anything but loopback only with --plaintext-ok.
 ```
 
-`SIGHUP` reloads the key file. `apid` speaks plain HTTP: put a TLS terminator in front of it. It binds an address other
-than loopback only with `--plaintext-ok`.
+| Flag | Type | Default | Meaning |
+| :-- | :-- | :-- | :-- |
+| `--keys <file>` | path | required | the [key file](/docs/reference/client-api#the-key-file) |
+| `--state-dir <dir>` | path | required | holds `ledger.jsonl` and, by default, the audit log; created if missing |
+| `--address <ip>` | string | `127.0.0.1` | the listen address; anything but `127.0.0.1` or `::1` needs `--plaintext-ok` |
+| `--port <n>` | integer | 8900 | the listen port, HTTP and WebSocket |
+| `--workers <n>` | integer | 4 | threads for blocking work |
+| `--admin-host <host>` | string | `127.0.0.1` | where `admind` is |
+| `--admin-port <n>` | integer | 8787 | `admind`'s HTTP port |
+| `--admin-stream-port <n>` | integer | 8788 | `admind`'s stream port |
+| `--skew-ms <n>` | integer | 5000 | how far a request's timestamp may be from the server's clock, either way |
+| `--trust-proxy <cidr>` | address or CIDR, repeatable | none | peers whose `X-Forwarded-For` is believed |
+| `--audit <dir>` | path | `<state-dir>/audit` | the audit log directory |
+| `--plaintext-ok` | switch | off | allow binding a non-loopback address without TLS |
+| `--new-secret` | | | print 32 random bytes as hex and exit |
+
+`apid` reads no environment variables of its own; key secrets are resolved through their references. It disables core
+dumps. Exit status 2: an unknown argument, a missing `--keys` or `--state-dir`, a bad `--trust-proxy`, a non-loopback
+address without `--plaintext-ok`, or a key file that does not load. Exit status 1: the state directory, ledger or audit
+log cannot be opened, or the port cannot be bound. `SIGHUP` reloads the key file; `SIGINT` and `SIGTERM` stop it.
 
 ## persisterd
 
+`persisterd` tails one journal directory into PostgreSQL. Run one per journal.
+
 ```txt
-persisterd --dir <journal-dir> [--prefix journal] [--name <cursor-key>]
-           [--dsn <postgres-dsn>] [--flush-ms 50] [--batch-rows 5000]
-           [--migrate <sql-file>] [--once]
+usage: persisterd --dir <journal-dir> [--prefix journal] [--name <cursor-key>]
+                  [--dsn <postgres-dsn>] [--flush-ms 50] [--batch-rows 5000]
+                  [--migrate <sql-file>] [--once]
 ```
+
+| Flag | Type | Default | Meaning |
+| :-- | :-- | :-- | :-- |
+| `--dir <dir>` | path | required | the journal directory |
+| `--prefix <name>` | string | `journal` | the journal's file prefix |
+| `--name <key>` | string | the prefix | the key its read cursor is stored under; give each journal its own |
+| `--dsn <dsn>` | string | `$RAIKIRI_PG_DSN` | the PostgreSQL connection string; required one way or the other |
+| `--flush-ms <n>` | integer | 50 | the longest a batch waits before it is committed |
+| `--batch-rows <n>` | integer | 5000 | the most rows in one batch |
+| `--migrate <file>` | path | none | an SQL file to apply before tailing |
+| `--once` | switch | off | drain what is there and exit instead of tailing |
+
+Exit status 2 when `--dir` or the DSN is missing, and 3 when it reads a corrupt frame, after logging
+`persisterd: CORRUPT frame after seq <n> — stopping`.
 
 ## candled
 
+`candled` folds the gateways' trades into one-minute candles in PostgreSQL and, once a minute, stores each
+instrument's funding rate, mark, index and open interest. On start it backfills missing minutes from each venue's
+public history.
+
 ```txt
-candled [--dsn <postgres-dsn>] [--keep-days 30] [--keep-metric-days 30]
-        [--backfill-hours 24] [--funding-days 30] [--deep-days 30] [--deep-top 300]
+candled [--dsn <postgres-dsn>] [--keep-days 30] [--keep-metric-days 30] [--backfill-hours 24] [--funding-days 30]
+        [--deep-days 30] [--deep-top 300]
 ```
+
+| Flag | Type | Default | Meaning |
+| :-- | :-- | :-- | :-- |
+| `--dsn <dsn>` | string | `$RAIKIRI_PG_DSN` | required one way or the other |
+| `--keep-days <n>` | integer | 30 | days of candles to keep |
+| `--keep-metric-days <n>` | integer | 30 | days of metric samples to keep |
+| `--backfill-hours <n>` | integer | 24 | how far back to ask venue history for minutes it has not stored |
+| `--funding-days <n>` | integer | 30 | how far back to ask past funding for a perpetual that has none stored; 0 asks none |
+| `--deep-days <n>` | integer | 30 | how far back the busiest instruments walk, at most `--keep-days`; 0 asks none |
+| `--deep-top <n>` | integer | 300 | how many of the busiest instruments get the deep history |
+
+An unrecognised argument logs the usage line and exits with status 2, as does a missing DSN
+(`candled: no database; pass --dsn or set RAIKIRI_PG_DSN`). It exits with status 1 if the database cannot be opened.
 
 ## refd
 
+`refd` computes one reference mid per asset from every gateway's books and publishes it into the `ref.mid` segment,
+which `admind` serves at `GET /v1/reference`.
+
 ```txt
-refd [--period-ms 500] [--coins BTC,ETH,SOL,XRP,DOGE,HYPE,BNB] [--top 20]
-     [--min-sources 3] [--outlier-bp 200] [--max-spread-bp 50] [--weighting volume|liquidity]
-     [--duration <seconds>]
+usage: refd [--period-ms 500] [--coins BTC,ETH,SOL,XRP,DOGE,HYPE,BNB] [--top 20]
+            [--min-sources 3] [--outlier-bp 200] [--max-spread-bp 50] [--weighting volume|liquidity]
+            [--duration <seconds>]
 ```
+
+| Flag | Type | Default | Meaning |
+| :-- | :-- | :-- | :-- |
+| `--period-ms <n>` | integer | 500 | how often mids are recomputed; clamped to between 250 and 1000 |
+| `--coins <list>` | comma list | `BTC,ETH,SOL,XRP,DOGE,HYPE,BNB` | assets that are always included |
+| `--top <n>` | integer | 20 | how many more assets to add |
+| `--min-sources <n>` | integer, at least 1 | 3 | fewer sources than this refuses the row |
+| `--outlier-bp <n>` | integer | 200 | a book this far from the median is cut |
+| `--max-spread-bp <n>` | integer | 50 | a book wider than this is cut |
+| `--weighting <kind>` | `volume` or `liquidity` | `volume` | how sources are weighted |
+| `--duration <seconds>` | integer | 0 | stop after this long; 0 runs until signalled |
+
+A value that does not parse as a number falls back to the default. It exits with status 1 if the segment cannot be
+created.
+
+## reftop
+
+`reftop` prints the `ref.mid` segment as a table.
+
+```txt
+usage: reftop [--once]
+```
+
+`--once` prints the table once and exits; without it the table is reprinted until interrupted. It exits with status 1
+if the segment cannot be opened.
 
 ## replay
 
+`replay` decodes a journal directory to text. The golden-replay tests compare its output.
+
 ```txt
-replay <dir> [--prefix <name>] [--stats]
+usage: replay <dir> [--prefix <name>] [--stats]
 ```
+
+| Argument | Default | Meaning |
+| :-- | :-- | :-- |
+| `<dir>` | required | the journal directory |
+| `--prefix <name>` | `journal` | the journal's file prefix |
+| `--stats` | off | print only the closing count line, not each record |
+
+The last line has the form `-- <n> records  [schema <id>]=<count> ...`, one count per message schema. Exit status 2
+with no arguments, 1 if the journal cannot be opened, and 3 on a corrupt frame, after logging
+`replay: CORRUPT frame after seq <n>`.
+
+## launcher
+
+`launcher` is the supervisor behind `make demo`. It starts `gatewayd --venue=sim` and `strategyd --duration <sec>`
+from the build tree beside it, waits for `strategyd` to finish, then stops the gateway.
+
+| Flag | Default | Meaning |
+| :-- | :-- | :-- |
+| `--duration <sec>` | 10 | passed to `strategyd` |
+
+It exits with status 1 if either child exited non-zero.
+
+## auditcheck
+
+`auditcheck` verifies an audit stream's hash chain and names the first break.
+
+```txt
+usage: auditcheck <stream-dir> [YYYY-MM-DD | --all]
+  verifies one day, the newest when none is named, or every day from the first
+```
+
+Exit status 0 when the chain is intact, 1 when it is broken, 2 on a usage error or when the directory holds no audit
+days. A stream directory is one writer's directory, such as `<data dir>/audit/strategyd` or `<state-dir>/audit`.
+
+## symbolaudit
+
+`symbolaudit` loads venue catalogues the way a gateway does and prints one tab-separated row per instrument, for
+`scripts/symbol_audit.py` to price and compare.
+
+```txt
+usage: symbolaudit [--feed=<adapter feed>] <account>...
+  prints account, venue, market, exchange symbol, local symbol, asset class, underlying, asset key,
+  market key, dex, contract value and contract kind for every listing, tab-separated
+  accounts are named as gatewayd names them: binance, bybit-spot, hyperliquid; --feed is gatewayd's,
+  so --feed=xyz,para also loads those hyperliquid deployers
+```
+
+With no arguments it prints the usage to stderr and exits with status 2.
+
+## optcompare
+
+`optcompare` reads two running option gateways and prints, per expiry, how the same contracts compare.
+
+```txt
+usage: optcompare <left-account> <right-account> [--rows]
+  e.g. optcompare deribit-opt derive-opt; differences are right minus left
+```
+
+`--rows` must be the third argument. It exits with status 2 with fewer than two accounts and 1 if either account has no
+live segment.
 
 ## make targets
 
+`PRESET` selects the CMake preset and defaults to `dev-asan`. `rel` builds `RelWithDebInfo`, `bench` builds `Release`,
+and any other preset builds `Debug`.
+
 | Target | Does |
 | :-- | :-- |
-| `make deps` | installs C++ dependencies with Conan |
-| `make build` | builds with the `dev-asan` preset |
-| `make test` | runs tests under ASan and UBSan; `PRESET=dev-tsan` for ThreadSanitizer |
-| `make up`, `make down` | starts and stops the local stack; `VENUES="binance bybit"` starts only those |
-| `make venues` | lists the venue names `VENUES` takes |
-| `make dup` | the local stack with PostgreSQL |
-| `make web` | the terminal on :5173 |
-| `make demo` | the simulated venue end to end |
-| `make bench` | release benchmarks |
-| `make db-up`, `db-migrate`, `db-shell` | PostgreSQL in Docker |
-| `make fmt` | clang-format 18 over the tree |
+| `make deps` | installs third-party dependencies with Conan for the preset's build type |
+| `make configure` | runs `cmake --preset $(PRESET)` |
+| `make build` | configures if needed, then builds |
+| `make test` | builds, then runs `ctest --preset $(PRESET)` |
+| `make up` | starts gateways, `admind` and the terminal through `scripts/dev_up.sh`; `VENUES="bybit gate"` starts only those, `SPOT=none` leaves out the spot legs |
+| `make venues` | lists the names `VENUES` takes |
+| `make dup` | `make up` with PostgreSQL: starts the database, applies migrations, sets `RAIKIRI_PG_DSN`, and does not start the terminal |
+| `make web` | installs the frontend's packages if needed and runs the terminal on `127.0.0.1:${WEB_PORT:-5173}` |
+| `make down` | stops `gatewayd`, `admind`, `persisterd`, `candled` and the terminal's dev server |
+| `make demo` | builds the `bench` preset's `launcher`, `gatewayd` and `strategyd` and runs the simulated venue for 10 seconds |
+| `make bench` | builds the `bench` preset; the benchmarks land in `build/bench/bench/` |
+| `make fmt` | runs clang-format over tracked `.hpp` and `.cpp` files; CI pins version 18 |
+| `make clean` | removes `build/` |
+| `make db-up` | starts PostgreSQL in Docker and waits until it is ready |
+| `make db-migrate` | applies every file in `sql/migrations/` |
+| `make db-shell` | opens `psql` in the database container |
+| `make db-down` | stops the Docker services |
+| `make db-test-up`, `make db-test-down` | create and drop a separate `raikiri_test` database |
+
+`make up` sets `RAIKIRI_DATA_DIR` to `/tmp/raikiri-dev` unless it is already set and writes each process's log there:
+`<venue>.log`, `admind.log`, `persisterd-<venue>.log`, `candled.log` and `web.log`. It reads `PORT` (default 8787),
+`STREAM_PORT` (default `PORT` + 1), `WEB_PORT` (default 5173) and `UPSTREAM` (passed to `admind --upstream`), and
+optional credentials from `scripts/credentials.env`.

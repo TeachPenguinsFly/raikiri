@@ -1,45 +1,31 @@
 ---
 title: HTTP and WebSocket APIs
-description: The admin API that the terminal uses and the client API for programs on other machines.
+description: Which of the two APIs to use, and where each is documented.
 ---
 
-raikiri has two HTTP APIs, each described by an OpenAPI file in the repository.
+raikiri has two HTTP APIs, each with a WebSocket stream and each described by an OpenAPI file in the repository. They
+differ in who may call them.
 
-| API | Served by | For | Contract |
-| :-- | :-- | :-- | :-- |
-| Admin | `admind`, loopback, port 8787 HTTP and 8788 WebSocket | the terminal and local scripts | [`schema/admin-api.yaml`](https://github.com/TeachPenguinsFly/raikiri/blob/master/schema/admin-api.yaml) |
-| Client | `apid` | programs on other machines, signed with API keys | [`schema/client-api.yaml`](https://github.com/TeachPenguinsFly/raikiri/blob/master/schema/client-api.yaml) |
+| | Admin API | Client API |
+| :-- | :-- | :-- |
+| Served by | `admind` | `apid`, in front of `admind` |
+| Default address | `127.0.0.1:8787` HTTP, `127.0.0.1:8788` WebSocket | `127.0.0.1:8900`, HTTP and WebSocket on one port |
+| Authentication | none; a short-lived token on the stream upgrade only | API keys with HMAC-SHA256 request signing |
+| Meant for | the terminal and scripts on the same machine | programs on other machines |
+| Scope | every account, book and order of the deployment | one client's book, within the key's accounts and symbols |
+| Mutations | hand orders, leverage, risk limits, parent orders | the client's own orders and algos, each with an idempotency key |
+| Contract | [`schema/admin-api.yaml`](https://github.com/TeachPenguinsFly/raikiri/blob/master/schema/admin-api.yaml) | [`schema/client-api.yaml`](https://github.com/TeachPenguinsFly/raikiri/blob/master/schema/client-api.yaml) |
+| Reference | [Admin API](/docs/reference/admin-api) | [Client API](/docs/reference/client-api) |
 
-## Admin API
+Use the admin API for anything that runs beside the deployment and is trusted with all of it: the terminal, a
+monitoring script, an operator's `curl`. It has no authentication, so it stays on loopback.
 
-```sh
-curl http://127.0.0.1:8787/v1/balances
-```
+Use the client API for everything else. `apid` checks a signature on every call, narrows each key to its permissions,
+accounts and symbols, limits its rate, makes retries safe with idempotency keys, and writes an audit log. Orders placed
+through it still pass the desk and `strategyd`'s risk gate. The [Python](/docs/guides/python-sdk) and
+[C++](/docs/guides/cpp-sdk) SDKs sign requests and handle retries and stream resumption.
 
-The terminal's TypeScript types are generated from `admin-api.yaml`, so the spec and the UI cannot drift apart. Live data
-streams over the WebSocket port.
+Both APIs answer errors as `application/problem+json`. Both carry prices and quantities as decimal strings, and ids and
+nanosecond timestamps as digit strings.
 
-## Client API
-
-Every request carries `X-Raikiri-Timestamp` and `X-Raikiri-Signature`, an HMAC-SHA256 over five fields joined by
-newlines:
-
-```txt
-timestamp \n METHOD \n /api/v1/path \n query-without-the-question-mark \n body
-```
-
-The timestamp must be within 5 seconds of the server's clock. Every `POST` and `DELETE` needs an `Idempotency-Key`; a
-repeat returns the first result with `Idempotent-Replay: true` and does nothing, so a retried request never places a
-second order. Keys carry permissions (`read`, `trade`, `algo`), allowed accounts and symbols, a rate limit and an IP
-allowlist.
-
-The [Python and C++ SDKs](/docs/guides/client-api) sign requests for you.
-
-## Errors
-
-Refusals carry a machine-readable reason. A risk refusal names the limit that refused it; a venue refusal carries the
-venue's own code and text.
-
-## Metrics
-
-Processes expose metrics in the Prometheus text format.
+`admind` also exposes Prometheus metrics at `GET /metrics`; see [Metrics](/docs/reference/metrics).

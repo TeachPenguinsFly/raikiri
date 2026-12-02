@@ -1,36 +1,267 @@
 ---
 title: Simulate and replay
-description: Run the whole pipeline against a simulated venue, and read back what happened.
+description: Run the pipeline against the simulated venue with make demo, try the client API on the paper deployment, and decode a journal with replay.
 ---
+
+raikiri ships three ways to run without a venue account: a simulated venue behind a real `gatewayd`, a paper
+deployment for the client API, and `replay`, which decodes a journal to text. This page explains what each one
+models, how to run it and how to read what it prints. None of them is a backtesting engine, and the open repository
+does not contain one.
 
 ## The simulated venue
 
-`sim` is a venue adapter with a local matching engine instead of an exchange. It seeds its own capital, so a strategy
-can trade without declaring one.
+`sim` is a venue adapter like any other. `gatewayd --venue=sim` loads it, publishes its market data to shared memory
+and passes order commands to it, so `strategyd`, the risk gate, the journals and the rings all run exactly as they do
+against an exchange. The difference is behind the adapter: an in-process matching engine (`libs/simcore`) and a
+market-data generator instead of a network connection. It needs no API keys.
+
+### Instruments
+
+The sim venue lists two linear perpetuals:
+
+| Symbol | Tick | Lot | Starting mid | Minimum notional |
+| :-- | :-- | :-- | :-- | :-- |
+| `BTC/USDT` (`BTCUSDT`) | 0.1 | 0.001 | 50000.0 | 5 |
+| `ETH/USDT` (`ETHUSDT`) | 0.01 | 0.01 | 2500.00 | 5 |
+
+It has no spot market.
+
+### Matching
+
+Each instrument has one limit order book with price-time priority: the best price first, and within a price the
+order that arrived first.
+
+- A limit order crosses the opposite levels at or better than its limit and rests the remainder if it is GTC.
+- A market order takes every level it needs. Its remainder never rests.
+- An IOC or FOK remainder is discarded and the order ends as `Expired`. FOK is checked before anything trades.
+- A post-only order that would cross is rejected and the book is untouched.
+- An amend may move the price, the quantity or both. Lowering the total quantity to or below what has already filled
+  is refused with `ModifyRejected`.
+- Every execution happens at the resting order's price.
+- A malformed order is rejected before it reaches the book.
+
+The engine returns the same event stream a live adapter produces: `Accepted`, `Filled` with `leaves_qty`,
+`Canceled`, `Expired`, `Rejected`, `Updated`, `ModifyRejected`. It also keeps its own position per instrument,
+folded from the fills it printed, and answers position and open-order pulls from it, so reconciliation in `strategyd`
+has a venue to agree with.
+
+### Background liquidity
+
+The generator (`simcore::MdGen`) supplies the other side of the book. Every 1 ms, for each active instrument, it:
+
+1. Moves its mid by −1, 0 or +1 tick, chosen at random.
+2. Cancels its own quotes that are now outside the band of 1 to 5 ticks from the mid, and pulls each remaining quote
+   with a chance of 1 in 16.
+3. Quotes every missing level from 1 to 5 ticks away on both sides, each with 10 to 25 lots.
+4. With a chance of 1 in 8, sends a market order of 1 to 12 lots on a random side, so trades print.
+
+Background orders rest in the same book as client orders and match against them under the same rules. They emit
+trades and BBO changes and no order events. The generator is a xoshiro256++ stream with a fixed seed, so the same
+sequence of calls produces the same books.
+
+### What it does not model
+
+- Latency. A command is matched when the gateway hands it to the adapter, on the caller's clock. There is no network
+  delay, no queueing at the venue and no jitter.
+- Fees. Every fill carries a fee of zero.
+- Funding, margin and liquidation.
+- Other participants reacting to your orders. The background flow is a random walk and does not see your quotes as
+  information.
+- Rate limits, disconnects, partial outages and venue-specific rejects.
+- Fill-history pulls. The adapter answers them as not implemented.
+
+A strategy that makes money on `sim` has shown that its code runs. It has not shown an edge.
+
+## Run the demo
+
+`make demo` builds an optimised binary set, runs `gatewayd` on the sim venue with `strategyd` and the demo maker for
+ten seconds, and prints a latency table.
+
+### Prerequisites
+
+A checkout that builds: the toolchain and the Conan dependencies described in
+[Installation](/docs/start/installation). `make demo` installs the dependencies for the `bench` preset itself if
+`build/deps/release/conan_toolchain.cmake` is missing.
+
+### Steps
+
+<Steps>
+
+<Step>
+
+Run the target from the repository root.
 
 ```sh
 make demo
 ```
 
-`make demo` builds a release binary set, starts `gatewayd` on the simulated venue and `strategyd` with the demo maker,
-runs for ten seconds, and prints a latency table at the end.
+</Step>
 
-## Paper API
+<Step>
 
-To try the client SDKs without a venue, use the [paper deployment](/docs/guides/client-api#try-it-without-a-venue).
+The Makefile configures the `bench` preset and builds three targets: `launcher`, `gatewayd` and `strategyd`.
+
+```make title="Makefile"
+demo:
+	@test -f build/deps/release/conan_toolchain.cmake || $(MAKE) deps PRESET=bench
+	cmake --preset bench > /dev/null
+	cmake --build --preset bench --target launcher gatewayd strategyd
+	./build/bench/apps/launcher/launcher --duration 10
+```
+
+</Step>
+
+<Step>
+
+`launcher` forks `gatewayd --venue=sim` and `strategyd --duration 10`, found relative to its own path. With no other
+flags `strategyd` attaches to the `sim` gateway, runs the `demo-maker` strategy, seeds a desk capital of 1000000
+because every gateway is simulated, and reads `config/risk.yaml`, whose `demo-maker` entry raises the notional
+limits and turns the duplicate check off for it.
+
+</Step>
+
+<Step>
+
+When `strategyd` exits, `launcher` sends SIGTERM to `gatewayd` and waits for it. It returns 0 only if both processes
+exited with 0.
+
+</Step>
+
+</Steps>
+
+To run longer, call the launcher directly: `./build/bench/apps/launcher/launcher --duration 60`.
+
+### Verify
+
+`strategyd` prints its end-of-run report to stdout. It starts with a header and three histogram rows, all in
+nanoseconds:
+
+```text title="format strings from apps/strategyd/main.cpp"
+fmt::print("\n===== raikiri: {}, {}s, single unpinned core =====\n", attached, duration_s);
+fmt::print("{:<22}{:>10}{:>12}{:>12}{:>12}{:>12}\n", "metric (ns)", "count", "p50", "p90", "p99", "max");
+row("tick-to-callback", tick);
+row("submit-call", submit);
+row("order-round-trip", rt);
+```
+
+The first placeholder is the list of attached gateways and the second the run's duration.
+
+| Row | Measures |
+| :-- | :-- |
+| `tick-to-callback` | From the gateway's receive stamp on a BBO (`ts_init`) to the moment `strategyd` dispatches it to `on_bbo`. It includes the gateway's write, the shared-memory read and any time the loop spent idle or busy before it saw the cell. |
+| `submit-call` | Time spent inside one `submit`: duplicate check, risk gate, journal write and the push to the command ring. |
+| `order-round-trip` | From `submit` to the first verdict on that order arriving back on the execution ring. Against `sim` this is the path through both processes and the matching engine with no network. |
+
+`count` is the number of samples, and `p50`, `p90`, `p99` and `max` are the percentiles and the largest sample.
+`single unpinned core` in the header is a statement about the run: `strategyd` is one thread and the demo pins
+nothing, and its loop sleeps 500 µs when a pass had no order work, which shows in `tick-to-callback`.
+
+Below the table come counters. The ones worth checking on a demo run:
+
+- `fills=` above zero shows the maker traded against the background flow.
+- `exec-ring-overruns=0` shows no execution event was lost to a ring overrun, and `fsm-refusals=0` that the order
+  state machine refused no event.
+- `strategies: 1 stopped at exit`, followed by a `demo-maker` line in phase `stopped` with `orders-pulled=` showing
+  how many quotes were cancelled at stop.
+- `recon: agreed=… unknown=… broken=… halted=…` reports how the book's positions compared with the venue's.
+
+If any position is open, a table with `instrument`, `net (lots)`, `avg entry`, `realized` and `unrealized` follows.
+A dash in `unrealized` means the book was one-sided at exit and there was no mid to mark at.
+
+### Caveats
+
+- The numbers are for the machine and the moment. They say nothing about a venue's latency.
+- `strategyd` writes a journal under `raikiri-data/journal/strategyd` in the current directory, or under
+  `$RAIKIRI_DATA_DIR`. A second run replays it at start. Remove the directory to start clean.
+- `demo-maker` only quotes the two sim instruments. Against any other gateway `strategyd` runs `observer` unless you
+  name a strategy.
+
+## Run your own strategy against sim
+
+Start the two processes yourself instead of through the launcher:
+
+```sh
+./build/bench/apps/gatewayd/gatewayd --venue=sim &
+./build/bench/apps/strategyd/strategyd --gateway=sim --strategy join-bid --duration 60
+```
+
+`join-bid` stands for your own type name. The strategy must be compiled into `strategyd`, see [Write a strategy](/docs/guides/strategy#register-a-strategy),
+and its limits come from the `defaults` row of `risk.yaml` unless it has its own entry.
+
+## The paper deployment
+
+The paper deployment is for trying the client API and the SDKs, not for testing a C++ strategy. It does not involve
+`strategyd`, the risk gate or the sim venue.
+
+```sh
+uv run --project sdk/python python examples/paper/paper.py
+```
+
+`paper.py` starts two processes on loopback. `examples/paper/paper_backend.py` is an in-memory stand-in for `admind`:
+it answers the routes `apid` calls with a random-walk market, matches orders instantly against that market and
+slices parent orders over real time. In front of it runs a real `apid` from your build (the first of
+`build/rel`, `build/dev-asan`, `build/bench`, `build/dev-tsan` that has one, or the path in `RAIKIRI_APID`), on port
+8900. The script prints three `export` lines for `RAIKIRI_API_URL`, `RAIKIRI_API_KEY` and `RAIKIRI_API_SECRET` and
+keeps running until interrupted. The secret is drawn fresh on each run.
+
+Prices in the paper backend are made up and nothing leaves the machine. Request signing, idempotency and the SDK
+calls are real, because `apid` is. See [Use the client API](/docs/guides/client-api#try-it-on-the-paper-deployment-first).
 
 ## Replay a journal
 
-Every process writes a binary journal. `replay` decodes it.
+`replay` reads a journal directory and prints one line per record. It is a decoder: it does not feed records back
+into a strategy or re-run the risk gate.
 
-```sh
-replay /tmp/raikiri-dev/journal/gatewayd-binance --stats
-replay /tmp/raikiri-dev/journal/gatewayd-binance | head -20     # records as text
+```text
+usage: replay <dir> [--prefix <name>] [--stats]
 ```
 
-Use it to check what a gateway received at a given time or to count records by type.
+| Argument | Default | Meaning |
+| :-- | :-- | :-- |
+| `<dir>` | required | The journal directory, for example `raikiri-data/journal/strategyd`. |
+| `--prefix <name>` | `journal` | The file name prefix of the journal's segments. |
+| `--stats` | off | Print only the closing count line. |
 
-## Backtesting
+```sh
+replay raikiri-data/journal/strategyd --stats
+replay raikiri-data/journal/strategyd | grep OEVT
+```
 
-The open framework includes the simulated venue and journal replay. A backtesting engine is part of
-[raikiri Pro](/docs/pro/strategies).
+Each line starts with the record's sequence number and timestamp in nanoseconds, then a tag and the fields:
+
+```text title="format strings from apps/replay/main.cpp"
+#{seq:<8} t={ts_ns} BBO   {venue}:{market}:{symbol id} bid={ticks}x{lots} ask={ticks}x{lots}
+#{seq:<8} t={ts_ns} TRADE {instrument} px={ticks} qty={lots} aggr={buy|sell}
+#{seq:<8} t={ts_ns} OCMD  {instrument} kind={n} coid={hex} px={ticks} qty={lots}
+#{seq:<8} t={ts_ns} OEVT  {instrument} type={n} coid={hex} px={ticks} qty={lots} leaves={lots}
+#{seq:<8} t={ts_ns} PNL   {symbol} kind={n} strat={id} amount={n} settle={n}
+#{seq:<8} t={ts_ns} FUND  {instrument} rate={n} pred={n} mark={n} next={n}
+#{seq:<8} t={ts_ns} CONN  venue={n} event={n} stream={n}
+#{seq:<8} t={ts_ns} LAT   venue={n} metric={n} p50={n} p99={n} p999={n} n={count}
+```
+
+Prices and quantities are raw ticks and lots, and enums print as their numeric values. An order command that
+belongs to a parent order is followed by an indented `parent=<id>` line. A record type `replay` has no printer for
+appears as `?     schema_id=<n> (<bytes> bytes)`. The last line is always the total and a count per schema id:
+
+```text
+-- {total} records  [schema {id}]={count} ...
+```
+
+`replay` exits with 2 when called without a directory, 1 when it cannot open a journal there, and 3 when it meets a
+corrupt frame, after logging the last good sequence number. The journal format is described in
+[Journals](/docs/concepts/journals).
+
+## No backtesting engine
+
+The open repository has no backtester. There is no component that feeds recorded market data through a strategy with
+simulated fills, no historical data loader for strategies and no fill model beyond the sim venue's live matching
+engine. `replay` prints a journal and the sim venue trades against random flow in real time; neither answers what a
+strategy would have earned on past data.
+
+## Related
+
+- [Write a strategy](/docs/guides/strategy)
+- [Risk and limits](/docs/concepts/risk)
+- [Journals](/docs/concepts/journals)
+- [Command-line reference](/docs/reference/cli)

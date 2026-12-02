@@ -1,0 +1,929 @@
+---
+title: Admin API
+description: Every HTTP route and WebSocket message that admind serves, with parameters and examples.
+---
+
+The admin API is the HTTP and WebSocket interface of `admind`. It reads live state from each gateway's shared-memory
+segment and history from PostgreSQL, places orders by hand through the desk, and forwards routing and risk calls to
+`strategyd`. This page lists every route, grouped by area, and then the WebSocket stream. The contract is
+[`schema/admin-api.yaml`](https://github.com/TeachPenguinsFly/raikiri/blob/master/schema/admin-api.yaml); the
+terminal's TypeScript types are generated from it.
+
+## Base URL and binding
+
+`admind` listens for HTTP on `--address` and `--port` (default `127.0.0.1:8787`) and for the WebSocket stream on
+`--stream-port` (default the HTTP port plus one, so `8788`). See [admind in the command line reference](/docs/reference/cli#admind).
+
+```sh
+curl http://127.0.0.1:8787/v1/health
+```
+
+<Callout type="warn" title="No authentication">
+
+The HTTP routes check no credential. Only the stream upgrade checks a token, and that token is handed out by an
+unauthenticated route. Keep `admind` on loopback and put anything that must be reachable from another machine behind
+[`apid`](/docs/reference/client-api), which adds keys, signing, scopes and limits.
+
+</Callout>
+
+A reverse proxy in front of `admind` can name the operator with the `X-Raikiri-Login` request header. An order placed
+by hand then goes to that person's book, `manual:<login>`. Without the header it goes to the shared `manual` book.
+
+## Conventions
+
+Prices, sizes and money are decimal strings. Ids and nanosecond timestamps are digit strings, because a packed
+instrument id exceeds 2^53 and would lose bits as a JSON number. An `instrument_id` is the packed instrument word as
+decimal digits, as `GET /v1/instruments` returns it. An account name is the gateway's segment name: `bybit` is the
+perpetual gateway, `bybit-spot` the spot one beside it.
+
+### Errors
+
+Every answer that is not 2xx is `application/problem+json` in the RFC 9457 shape:
+
+| Field | Type | Meaning |
+| :-- | :-- | :-- |
+| `title` | string | what was refused, always present |
+| `status` | integer | the HTTP status, always present |
+| `detail` | string | more about this refusal, optional |
+| `type` | URI string | optional |
+
+History routes answer 503 when `admind` runs without a database (`--dsn` or `RAIKIRI_PG_DSN`). Routes forwarded to
+`strategyd` answer 503 when it does not reply. An unknown path is a 404 titled `no such path`.
+
+### Paging
+
+Routes that list history take `cursor` and `limit`. `limit` defaults to 200 and is at most 1,000 unless a route says
+otherwise. A page carries `next_cursor`, an opaque string to pass back as `cursor`; it is absent or null on the last
+page. `since` is a lower bound in unix nanoseconds, inclusive.
+
+## Health and venues
+
+### `GET /v1/health`
+
+Reports the attached gateways, whether the database is reachable and how far `persisterd` is behind
+(`database.lag_seconds`, null when unknown), and each configured upstream.
+
+```sh
+curl http://127.0.0.1:8787/v1/health
+```
+
+### `GET /v1/accounts`
+
+Lists the (venue, market) pairs that have a gateway attached. One account is one `gatewayd` process.
+
+```sh
+curl http://127.0.0.1:8787/v1/accounts
+```
+
+### `GET /v1/venues/metrics`
+
+Returns one row per gateway with its venue clock and feed health, read from the segment. The clock is measured at start
+and then hourly as the shortest of five round trips to the venue's server-time method; a venue without one reports
+`none`. Feed figures cover the gateway's rolling minute. `scripts/venue_metrics.sh` prints this route as a table.
+
+```sh
+curl http://127.0.0.1:8787/v1/venues/metrics
+```
+
+### `GET /v1/reference`
+
+Returns one reference mid per asset as `refd` publishes it into the `ref.mid` segment. Answers 503 when no `refd`
+publishes on the host.
+
+| Parameter | In | Type | Meaning |
+| :-- | :-- | :-- | :-- |
+| `asset` | query | string | an asset key such as `crypto:BTC`, or the bare `BTC`; every asset when absent |
+
+```sh
+curl 'http://127.0.0.1:8787/v1/reference?asset=BTC'
+```
+
+### `GET /v1/accounts/{account}/leverage`
+
+Asks the venue, through the account's gateway, for the leverage and margin mode of one instrument. It costs one or two
+private calls. A field the venue does not state is absent.
+
+| Parameter | In | Type | Meaning |
+| :-- | :-- | :-- | :-- |
+| `account` | path | string | account name, required |
+| `instrument_id` | query | digits | required |
+
+```sh
+curl "http://127.0.0.1:8787/v1/accounts/bybit/leverage?instrument_id=$ID"
+```
+
+Refusals: 404 unknown instrument or not listed on the account, 422 a spot or option instrument, 429 the gateway's rate
+budget is spent, 501 the venue has no such call or the gateway runs without credentials, 502 the venue call did not
+complete, 503 the gateway is down, 504 the gateway did not answer in time.
+
+### `PUT /v1/accounts/{account}/leverage`
+
+Sets leverage, margin mode or both. The gateway reads the venue, sends only what differs, and reads again; the answer is
+the state afterwards. The margin mode goes first, so a refused leverage can leave a changed mode, and the 409 says why.
+Every attempt that reaches the gateway is journalled under `margin.set` in the audit trail. `scope` in the answer says
+how far a margin-mode change reaches on that venue.
+
+| Body field | Type | Meaning |
+| :-- | :-- | :-- |
+| `instrument_id` | digits | required |
+| `leverage` | integer, 1 to 1000 | optional |
+| `margin_mode` | `cross` or `isolated` | optional |
+
+```sh
+curl -X PUT http://127.0.0.1:8787/v1/accounts/bybit/leverage \
+  -H 'Content-Type: application/json' \
+  -d "{\"instrument_id\":\"$ID\",\"leverage\":3,\"margin_mode\":\"cross\"}"
+```
+
+A 504 means the gateway did not answer in time and the change may still have reached the venue: read the state again
+before retrying.
+
+### `GET /v1/accounts/{account}/terms`
+
+Returns the fees and maintenance-margin tiers one instrument trades under, asked of the venue and kept for an hour per
+account and instrument. Fees are the account's own where the gateway holds a key and the venue has the call, otherwise
+the venue's public base tier. An empty `maintenance_tiers` with `tiers_source: default` means the venue's tiers could
+not be read.
+
+| Parameter | In | Type | Meaning |
+| :-- | :-- | :-- | :-- |
+| `account` | path | string | required |
+| `instrument_id` | query | digits | required |
+
+```sh
+curl "http://127.0.0.1:8787/v1/accounts/bybit/terms?instrument_id=$ID"
+```
+
+## Catalogue and markets
+
+### `GET /v1/instruments`
+
+Lists the instrument catalogue of one or every attached gateway, paged.
+
+| Parameter | In | Type | Meaning |
+| :-- | :-- | :-- | :-- |
+| `account` | query | string | one gateway; all when absent |
+| `kind` | query | market type | `spot`, `perp`, `future` or `option` |
+| `underlying` | query | string | options and dated futures only, for example `BTC` |
+| `expiry` | query | nanoseconds | options and dated futures only, an exact expiry as the catalogue returns it |
+| `cursor`, `limit` | query | | paging, default 200, at most 1,000 |
+
+```sh
+curl 'http://127.0.0.1:8787/v1/instruments?account=bybit&kind=perp&limit=50'
+```
+
+### `GET /v1/instruments/{instrument_id}`
+
+Returns one instrument, or 404.
+
+```sh
+curl "http://127.0.0.1:8787/v1/instruments/$ID"
+```
+
+### `GET /v1/markets`
+
+Returns the catalogue grouped by canonical symbol, each with every venue that lists it, ordered by venue count and then
+name. Only spot and perpetuals carry a canonical symbol. `admind` rebuilds this list every 15 seconds and when a new
+gateway attaches.
+
+| Parameter | In | Type | Meaning |
+| :-- | :-- | :-- | :-- |
+| `q` | query | string | case-insensitive substring of the canonical symbol |
+| `limit` | query | integer | default 200, at most 1,000 |
+
+```sh
+curl 'http://127.0.0.1:8787/v1/markets?q=btc&limit=20'
+```
+
+### `GET /v1/assets/{symbol}`
+
+Describes the coin behind a base asset: rank, capitalisation, supply, links and a description. `admind` asks a public
+coin catalogue (`--asset-profiles`) and reshapes the answer. An answer is kept for ten minutes and an older one is
+served while the catalogue does not answer. Answers 404 for an unknown or stock ticker and 503 when nothing is kept.
+
+```sh
+curl http://127.0.0.1:8787/v1/assets/BTC
+```
+
+### `GET /v1/assets/{symbol}/icon`
+
+Serves the image for a ticker listed in the marks file given with `--asset-marks`, fetched once and kept in
+`--asset-cache`. Answers 404 when `admind` runs without a marks file or an image cache.
+
+```sh
+curl -o btc.png http://127.0.0.1:8787/v1/assets/BTC/icon
+```
+
+## Candles and history
+
+Both routes need the database and the minutes that `candled` stores.
+
+### `GET /v1/candles`
+
+Returns chart bars of one instrument: the newest `limit` bars that end by `to`, oldest first. One-minute candles are
+folded from the gateways' trades and filled from venue history where the feed had a gap; longer bars are summed from
+them. A minute without prints has no bar.
+
+| Parameter | In | Type | Meaning |
+| :-- | :-- | :-- | :-- |
+| `instrument_id` | query | digits | required |
+| `interval` | query | string | `1m`, `5m`, `15m`, `30m`, `1h`, `4h` or `1d`; default `1m` |
+| `limit` | query | integer | default 1,000, at most 5,000 |
+| `to` | query | integer | unix seconds; now when absent |
+
+```sh
+curl "http://127.0.0.1:8787/v1/candles?instrument_id=$ID&interval=5m&limit=200"
+```
+
+### `GET /v1/metrics/history`
+
+Returns funding rate, mark, index and open interest of one instrument over time, as buckets of the one-minute samples
+`candled` takes. Each field is the last sample in its bucket and is absent when none had one.
+
+| Parameter | In | Type | Meaning |
+| :-- | :-- | :-- | :-- |
+| `instrument_id` | query | digits | required |
+| `interval` | query | string | required: `5m`, `15m`, `1h`, `4h` or `1d` |
+| `limit` | query | integer | default 1,000, at most 1,000 |
+
+```sh
+curl "http://127.0.0.1:8787/v1/metrics/history?instrument_id=$ID&interval=1h"
+```
+
+## Options
+
+### `GET /v1/options/underlyings`
+
+Lists underlyings with listed options, by venue and expiry.
+
+```sh
+curl http://127.0.0.1:8787/v1/options/underlyings
+```
+
+### `GET /v1/options/chain`
+
+Returns one expiry's chain across venues: per strike, every venue's call and put with the best bid and ask across
+venues in USD. The forward is put-call parity over each venue's mids, else the venues' own underlying, else their
+index. Implied vols and greeks are the venue's where it publishes them, else Black-76 on this forward; `iv_source` and
+`greeks_source` say which.
+
+| Parameter | In | Type | Meaning |
+| :-- | :-- | :-- | :-- |
+| `underlying` | query | string | required |
+| `expiry` | query | string | required: a UTC date `YYYYMMDD`, or the expiry instant in nanoseconds |
+| `venue` | query | string | comma-separated venue names; every venue when absent |
+
+```sh
+curl 'http://127.0.0.1:8787/v1/options/chain?underlying=BTC&expiry=20261225&venue=deribit,okx'
+```
+
+### `GET /v1/options/surface`
+
+Returns the volatility surface of one underlying: per expiry the ATM vol, 25-delta risk reversal and butterfly, the SVI
+slice and the venues' residuals to the fit. A request inside the fitting window gets the last fit.
+
+| Parameter | In | Type | Meaning |
+| :-- | :-- | :-- | :-- |
+| `underlying` | query | string | required |
+| `venue` | query | string | comma-separated venue names |
+
+```sh
+curl 'http://127.0.0.1:8787/v1/options/surface?underlying=BTC'
+```
+
+### `GET /v1/options/risk`
+
+Returns greeks, premium and P&L of the option positions the venues report, marked off the feed. Greeks are Black-76 on
+the forward at the vol that reprices the mark.
+
+```sh
+curl http://127.0.0.1:8787/v1/options/risk
+```
+
+### `GET /v1/options/risk/scenarios`
+
+Returns a spot by vol matrix of one underlying's option P&L. Each cell revalues every position in full at
+F × (1 + spot) and σ + vol with no time passing. A shocked vol floors at 1%. `excluded` lists positions with no mark,
+vol or forward.
+
+| Parameter | In | Type | Meaning |
+| :-- | :-- | :-- | :-- |
+| `underlying` | query | string | required |
+| `spot` | query | string | comma list of up to 21 percent moves above −100; defaults to −30 to 30 |
+| `vol` | query | string | comma list of up to 21 vol point moves; defaults to −20 to 20 |
+
+```sh
+curl 'http://127.0.0.1:8787/v1/options/risk/scenarios?underlying=BTC&spot=-10,0,10&vol=-5,0,5'
+```
+
+## Orders and fills
+
+### `GET /v1/orders`
+
+Lists orders, newest first, paged. Needs the database.
+
+| Parameter | In | Type | Meaning |
+| :-- | :-- | :-- | :-- |
+| `account` | query | string | one gateway |
+| `book` | query | string | a book's id or its name |
+| `parent` | query | digits | only what this parent order did |
+| `instrument_id` | query | digits | |
+| `open` | query | boolean | restrict to orders that can still fill |
+| `since` | query | nanoseconds | lower bound on `ts_event`, inclusive |
+| `cursor`, `limit` | query | | paging |
+
+```sh
+curl 'http://127.0.0.1:8787/v1/orders?account=bybit&open=true'
+```
+
+### `POST /v1/orders`
+
+Places an order by hand. A 202 means the intent was written to the gateway's command ring, not that a venue accepted
+it: follow the order's events or the `orders` feed on the stream. The `client_order_id` is minted under the desk's
+reserved strategy id.
+
+The `Idempotency-Key` header is required, at most 128 characters; without it the answer is 400. A repeat with the same
+key returns the original 202 and places nothing.
+
+| Body field | Type | Meaning |
+| :-- | :-- | :-- |
+| `account` | string | required; which gateway sends it |
+| `instrument_id` | digits | required |
+| `side` | `buy` or `sell` | required |
+| `order_type` | `limit` or `market` | required |
+| `qty` | decimal string | required |
+| `price` | decimal string | required for `limit`, refused for `market` |
+| `tif` | `gtc`, `ioc` or `fok` | default `gtc` |
+| `post_only` | boolean | default false; refused where the venue has no native post-only |
+| `reduce_only` | boolean | default false |
+| `book` | string | default the operator's `manual:<login>`, or the shared `manual`; an open `client:<name>` may be named, nothing else |
+| `external_ref` | string, at most 40 characters | a client's own order id or an RFQ trade id |
+
+```sh
+curl -X POST http://127.0.0.1:8787/v1/orders \
+  -H 'Content-Type: application/json' -H 'Idempotency-Key: demo-0001' \
+  -d "{\"account\":\"bybit\",\"instrument_id\":\"$ID\",\"side\":\"buy\",\"order_type\":\"limit\",\"qty\":\"0.001\",\"price\":\"60000\"}"
+```
+
+Refusals: 403 the body names a book this operator may not place in, 404 a client book that has not been opened, 422
+refused by the desk before anything was queued (unknown instrument, price off the tick, quantity off the lot), 503 no
+desk is attached.
+
+### `GET /v1/orders/{client_order_id}`
+
+Returns one order, or 404. The id is the packed `{strategy_id|seq}` as decimal digits.
+
+```sh
+curl "http://127.0.0.1:8787/v1/orders/$COID"
+```
+
+### `DELETE /v1/orders/{client_order_id}`
+
+Queues a cancel. It is not confirmed until the order says so, and the order can still fill meanwhile. Answers 409 when
+the order is already filled, expired or canceled.
+
+```sh
+curl -X DELETE "http://127.0.0.1:8787/v1/orders/$COID"
+```
+
+### `GET /v1/orders/{client_order_id}/events`
+
+Returns every lifecycle event the order went through, oldest first. When the order row and the events disagree, the
+events are right.
+
+```sh
+curl "http://127.0.0.1:8787/v1/orders/$COID/events"
+```
+
+### `GET /v1/fills`
+
+Lists executions, deduplicated on what the venue calls unique, paged.
+
+| Parameter | In | Type | Meaning |
+| :-- | :-- | :-- | :-- |
+| `account`, `book`, `parent`, `instrument_id` | query | | filters, as on `GET /v1/orders` |
+| `since` | query | nanoseconds | lower bound on `ts_event` |
+| `cursor`, `limit` | query | | paging |
+
+```sh
+curl 'http://127.0.0.1:8787/v1/fills?book=manual&limit=50'
+```
+
+## Balances, positions, P&L and funding
+
+### `GET /v1/balances`
+
+Returns what each venue says the account holds, live from the gateway segments. Balances are not persisted and this is
+not equity. A venue that cannot report balances appears with an empty `assets` and no `reported_at`.
+
+| Parameter | In | Type | Meaning |
+| :-- | :-- | :-- | :-- |
+| `account` | query | string | one gateway; 404 if unknown |
+
+```sh
+curl 'http://127.0.0.1:8787/v1/balances?account=bybit'
+```
+
+### `GET /v1/positions`
+
+Returns what is held, by book and instrument. A book's position nets every parent and hand order in it. With `parent`
+the rows are what that parent's own fills add up to.
+
+| Parameter | In | Type | Meaning |
+| :-- | :-- | :-- | :-- |
+| `account` | query | string | |
+| `strategy_id` | query | integer, 0 to 65535 | |
+| `book` | query | string | id or name |
+| `parent` | query | digits | |
+
+```sh
+curl 'http://127.0.0.1:8787/v1/positions?book=manual'
+```
+
+### `GET /v1/pnl`
+
+Returns the P&L ledger as increments, not a running total. Sum them over the window you need.
+
+| Parameter | In | Type | Meaning |
+| :-- | :-- | :-- | :-- |
+| `account`, `book`, `parent` | query | | filters |
+| `kind` | query | P&L kind | one ledger kind |
+| `since`, `cursor`, `limit` | query | | paging |
+
+```sh
+curl 'http://127.0.0.1:8787/v1/pnl?book=manual'
+```
+
+### `GET /v1/funding`
+
+Returns funding rates as the venues published them, not funding charged.
+
+| Parameter | In | Type | Meaning |
+| :-- | :-- | :-- | :-- |
+| `instrument_id` | query | digits | |
+| `since`, `cursor`, `limit` | query | | paging |
+
+```sh
+curl "http://127.0.0.1:8787/v1/funding?instrument_id=$ID"
+```
+
+## Books and risk
+
+A book is who an order belongs to: a strategy, `manual:<login>`, the shared `manual`, `client:<name>` or `hedge`. The
+risk routes are forwarded to `strategyd`'s control port, so `admind` needs `--upstream strategyd=<port>` and
+`strategyd` needs `--port`. The forward waits up to 2 seconds. What the limits mean is on
+[the risk page](/docs/concepts/risk).
+
+Every change takes `by` (the person, written to the audit trail), an optional `reason`, and `confirm`. A change that
+lets more through answers 409 until it is sent again with `confirm: true`.
+
+### `GET /v1/books`
+
+Lists every book on record. A book's id is the strategy half of the client order id and is never handed out twice.
+
+```sh
+curl http://127.0.0.1:8787/v1/books
+```
+
+### `POST /v1/books`
+
+Opens a client's book. Opening one that exists answers 200 with it; a new one answers 201; a name that is not a client
+book's name answers 422.
+
+| Body field | Type | Meaning |
+| :-- | :-- | :-- |
+| `name` | string | required |
+
+```sh
+curl -X POST http://127.0.0.1:8787/v1/books -H 'Content-Type: application/json' -d '{"name":"client:acme"}'
+```
+
+### `GET /v1/risk`
+
+Returns desk capital, the defaults row and every book's limits, state and P&L. With no capital declared, every new order
+is refused and cancels pass.
+
+```sh
+curl http://127.0.0.1:8787/v1/risk
+```
+
+### `POST /v1/risk/capital`
+
+Declares the desk's capital. A raise, and so the first figure, needs `confirm`. It applies at once.
+
+| Body field | Type | Meaning |
+| :-- | :-- | :-- |
+| `capital` | decimal string | required |
+| `by` | string | required |
+| `reason` | string | optional |
+| `confirm` | boolean | required for a raise |
+
+```sh
+curl -X POST http://127.0.0.1:8787/v1/risk/capital -H 'Content-Type: application/json' \
+  -d '{"capital":"10000","by":"alice","reason":"first figure","confirm":true}'
+```
+
+### `POST /v1/risk/defaults`
+
+Changes the row every book inherits from. The body carries `limits`, a map from limit name to a limit set, and
+optionally `daily_loss_action`, with `by`, `reason` and `confirm`. A limit is set as a percent of capital or in dollars
+and comes back both ways.
+
+```sh
+curl -X POST http://127.0.0.1:8787/v1/risk/defaults -H 'Content-Type: application/json' -d @defaults.json
+```
+
+### `GET /v1/risk/books/{id}`
+
+Returns one book by id or name. A hedger reads `row.limits.order_notional.effective` here to size its children.
+
+```sh
+curl http://127.0.0.1:8787/v1/risk/books/manual
+```
+
+### `POST /v1/risk/books/{id}/limits`
+
+Changes a book's own limits. Same body as `POST /v1/risk/defaults`; `id` is the book's numeric id.
+
+```sh
+curl -X POST http://127.0.0.1:8787/v1/risk/books/1024/limits -H 'Content-Type: application/json' -d @limits.json
+```
+
+### `POST /v1/risk/books/{id}/state`
+
+Moves a book to `reducing`, which lets only orders that shrink the position out, or resumes it. Moving towards `active`
+needs `confirm`. A halt goes through the kill route, which also pulls the orders.
+
+| Body field | Type | Meaning |
+| :-- | :-- | :-- |
+| `state` | book state | required |
+| `by`, `reason`, `confirm` | | as above |
+
+```sh
+curl -X POST http://127.0.0.1:8787/v1/risk/books/1024/state -H 'Content-Type: application/json' \
+  -d '{"state":"reducing","by":"alice"}'
+```
+
+### `POST /v1/risk/books/{id}/kill`
+
+Halts one book and cancels its open orders. The position stays as it is. The halt survives a restart and only a person
+resumes.
+
+```sh
+curl -X POST http://127.0.0.1:8787/v1/risk/books/1024/kill -H 'Content-Type: application/json' -d '{"by":"alice"}'
+```
+
+### `POST /v1/risk/kill`
+
+Halts every book and cancels every open order. Positions stay as they are.
+
+```sh
+curl -X POST http://127.0.0.1:8787/v1/risk/kill -H 'Content-Type: application/json' -d '{"by":"alice","reason":"stop"}'
+```
+
+### `POST /v1/risk/resume`
+
+Lifts the halt over everything. A book halted on its own stays halted.
+
+```sh
+curl -X POST http://127.0.0.1:8787/v1/risk/resume -H 'Content-Type: application/json' -d '{"by":"alice","confirm":true}'
+```
+
+### `GET /v1/risk/internal`
+
+Returns internal crossing: its switches, volume and what the desk carries.
+
+```sh
+curl http://127.0.0.1:8787/v1/risk/internal
+```
+
+### `POST /v1/risk/internal`
+
+Sets the crossing switches. Crossing is off by default; turning it on or widening it needs `confirm`, and every change
+is audited.
+
+| Body field | Type | Meaning |
+| :-- | :-- | :-- |
+| `enabled` | boolean | |
+| `against_desk` | boolean | |
+| `max_spread_bp` | integer | |
+| `max_quote_age_ms` | integer | |
+| `hold_ms` | integer | |
+| `by` | string | required |
+| `reason`, `confirm` | | as above |
+
+```sh
+curl -X POST http://127.0.0.1:8787/v1/risk/internal -H 'Content-Type: application/json' \
+  -d '{"enabled":true,"by":"alice","confirm":true}'
+```
+
+### `POST /v1/risk/internal/books/{name}`
+
+Sets one client book's crossing, fee and allowed instruments.
+
+| Body field | Type | Meaning |
+| :-- | :-- | :-- |
+| `enabled` | boolean | required |
+| `fee_bp` | integer | |
+| `instruments` | array of strings | |
+| `by` | string | required |
+| `reason`, `confirm` | | as above |
+
+```sh
+curl -X POST 'http://127.0.0.1:8787/v1/risk/internal/books/client:acme' -H 'Content-Type: application/json' \
+  -d '{"enabled":true,"fee_bp":1,"by":"alice","confirm":true}'
+```
+
+## Routing (joe)
+
+`joe` runs inside `strategyd` when it is started with `--joe <strategy id>`. `admind` forwards everything under
+`/v1/joe/` to the upstream named `strategyd` and answers 503 when joe is off or `strategyd` does not reply. Parent
+orders live in memory and a restart forgets them; their children are ordinary orders in the journal, and
+`GET /v1/orders?parent=<id>` still answers for them. How each algorithm slices and routes is on
+[the routing page](/docs/concepts/routing).
+
+### `GET /v1/joe/parents`
+
+Lists parent orders joe is working or has worked, newest first.
+
+| Parameter | In | Type | Meaning |
+| :-- | :-- | :-- | :-- |
+| `client_tag` | query | string | only the parent started with this tag |
+| `book` | query | string | only parents on this book, by name |
+
+```sh
+curl http://127.0.0.1:8787/v1/joe/parents
+```
+
+### `POST /v1/joe/parents`
+
+Starts a parent order. Answers 201 when started, or 200 with the first parent when joe still holds one with the same
+`client_tag`; 400 when the body is not a parent order; 422 when it cannot run as given. Started by hand through
+`admind`, a parent without `book` goes to the operator's own `manual:<login>`.
+
+| Body field | Type | Default | Meaning |
+| :-- | :-- | :-- | :-- |
+| `symbol` | string | required | the venue-neutral symbol, as the catalogue's `local_symbol` |
+| `side` | `buy` or `sell` | required | |
+| `market` | `perp` or `spot` | `perp` | |
+| `qty` | decimal string | | in the base asset; give this or `notional` |
+| `notional` | decimal string | | in the quote asset, turned into a quantity at the arrival mid |
+| `limit` | decimal string | | no child trades through it |
+| `algo` | string | `twap` | `sor`, `twap`, `vwap`, `pov`, `iceberg`, `pegged`, `stop`, `take_profit` or `trailing_stop` |
+| `horizon_s` | integer, 0 to 604800 | 0 | the slicing horizon; for resting and trigger algos, when to give up (zero waits until cancelled) |
+| `slices` | integer, 1 to 10000 | 1 | |
+| `jitter_bp` | integer, 0 to 5000 | 0 | each slice moves by up to this share of its interval |
+| `catchup_pct` | integer | 200 | how far past its planned size a slice may go to make up a shortfall |
+| `profile` | `flat`, `u` or `recorded` | `flat` | the volume curve `vwap` slices by |
+| `pov_bp` | integer, 0 to 5000 | 0 | for `pov`, the share of market volume to trade |
+| `max_child_notional` | decimal string | 20 | the most one child may be worth |
+| `depth_share_bp` | integer | | a child takes at most this share of its venue's depth near the touch; zero is no limit |
+| `depth_band_bp` | decimal string | 10 | how far from the touch `depth_share_bp` counts depth |
+| `iceberg` | object | | required with `algo: iceberg`: `show` (required), `variance_bp` (0), `refill` (`complete` or `fill`) |
+| `pegged` | object | | `to` (`primary`, `mid` or `market`), `offset_ticks` or `offset_bp`, `threshold_ticks` (1), `min_interval_ms` (1000, at least 100) |
+| `trigger` | object | | required with `stop`, `take_profit`, `trailing_stop`: `price`, `source` (`mid` or `last`), `callback_bp`, `activation` |
+| `reduce_only` | boolean | false | no child is larger than the book's position in the closing direction |
+| `oco` | string, at most 64 characters | | a group name; the first member to fire or fill cancels the others |
+| `attach` | object | | a bracket on an entry: `take_profit`, `stop_loss`, `source` |
+| `venue` | string | | where `iceberg` or `pegged` rests, or the one venue whose price fires a trigger |
+| `post_only` | boolean | false | `iceberg` and `pegged` only |
+| `book` | string | | whose the children, fills and position are; a client book must already be open |
+| `external_ref` | string, at most 40 characters | | every child carries it |
+| `client_tag` | string, at most 64 characters | | the caller's name for this order, so a retried POST finds the first parent |
+
+```sh
+curl -X POST http://127.0.0.1:8787/v1/joe/parents -H 'Content-Type: application/json' \
+  -d '{"symbol":"BTC/USDT","side":"buy","qty":"0.2","algo":"twap","horizon_s":600,"slices":20,"client_tag":"demo-1"}'
+```
+
+### `GET /v1/joe/parents/{id}`
+
+Returns one parent order with its child orders, or 404.
+
+```sh
+curl http://127.0.0.1:8787/v1/joe/parents/7
+```
+
+### `GET /v1/joe/parents/{id}/trace`
+
+Returns what a parent saw while it worked: mids sampled across venues and every fill, each with a `seq` shared by both
+lists. Pass the answer's `seq` back as `since` to get only what is newer; the plan comes only with a full read. The
+buffers are bounded: a full one drops its oldest entry and counts it in `mids_dropped` or `fills_dropped`.
+
+| Parameter | In | Type | Meaning |
+| :-- | :-- | :-- | :-- |
+| `since` | query | digits | a `seq` from an earlier answer |
+
+```sh
+curl 'http://127.0.0.1:8787/v1/joe/parents/7/trace?since=120'
+```
+
+### `POST /v1/joe/parents/{id}/cancel`, `/pause`, `/resume`
+
+Cancel a parent and its working children, pause it (which also cancels its working children), or resume a paused one.
+Each answers the parent after the change, 404 for an unknown parent, and 409 when the parent is not in a state for
+that.
+
+```sh
+curl -X POST http://127.0.0.1:8787/v1/joe/parents/7/pause
+curl -X POST http://127.0.0.1:8787/v1/joe/parents/7/resume
+curl -X POST http://127.0.0.1:8787/v1/joe/parents/7/cancel
+```
+
+### `GET /v1/joe/tca`
+
+Sums the child orders of every parent joe still holds per venue, per algo and per both.
+
+| Parameter | In | Type | Meaning |
+| :-- | :-- | :-- | :-- |
+| `since` | query | nanoseconds | only parents created at or after this time |
+
+```sh
+curl http://127.0.0.1:8787/v1/joe/tca
+```
+
+## Audit
+
+`admind` reads the audit streams under `--audit-dir` (default `$RAIKIRI_DATA_DIR/audit`, or `raikiri-data/audit`).
+
+### `GET /v1/audit`
+
+Returns who did what and why it was allowed or refused, newest first, merged across every process that writes an audit
+stream. Lines that cannot be read are left out here and reported by the status route.
+
+| Parameter | In | Type | Meaning |
+| :-- | :-- | :-- | :-- |
+| `since` | query | nanoseconds | lower bound, inclusive |
+| `until` | query | nanoseconds | upper bound, exclusive |
+| `actor`, `action`, `subject` | query | string | exact match, or a prefix when the value ends in `*` |
+| `cursor`, `limit` | query | | paging |
+
+```sh
+curl 'http://127.0.0.1:8787/v1/audit?action=margin.*&limit=20'
+```
+
+### `GET /v1/audit/status`
+
+Verifies each stream's hash chain on every request, for its newest day or the named day. The hash is unkeyed: it
+catches edits, deletions and reordering, and a full rewrite of a chain shows only against a `head_sha256` copied
+somewhere else. [`auditcheck`](/docs/reference/cli#auditcheck) does the same from the command line.
+
+| Parameter | In | Type | Meaning |
+| :-- | :-- | :-- | :-- |
+| `day` | query | string | a UTC day; each stream's newest when absent |
+
+```sh
+curl 'http://127.0.0.1:8787/v1/audit/status?day=2026-12-01'
+```
+
+## Reconciliation breaks
+
+### `GET /v1/recon-breaks`
+
+Lists where the book and a venue disagreed, paged. The stream has no live channel for these.
+
+| Parameter | In | Type | Meaning |
+| :-- | :-- | :-- | :-- |
+| `account` | query | string | |
+| `since`, `cursor`, `limit` | query | | paging |
+
+```sh
+curl 'http://127.0.0.1:8787/v1/recon-breaks?account=bybit'
+```
+
+## Debug routes
+
+These are outside `/v1`. They read the snapshot each `gatewayd` writes every 5 seconds to
+`$RAIKIRI_RUNTIME_DIR/stats/<account>.json`. A snapshot older than 30 seconds is listed with `stale: true`, and a
+gateway whose process is gone is `down`.
+
+| Route | Returns |
+| :-- | :-- |
+| `GET /cache/stats` | what every gateway on the machine is subscribed to |
+| `GET /cache/stats/{account}` | one gateway's snapshot, or 404 |
+| `GET /cache/latency` | every gateway's clock offset and latency series |
+| `GET /cache/latency/{account}` | one gateway's clock offset and latency series, or 404 |
+| `GET /cache/jobs` | each job `admind` runs on its own schedule: period, run count, last duration, last run |
+| `GET /metrics` | the latency and clock numbers in Prometheus text; see [metrics](/docs/reference/metrics) |
+
+```sh
+curl http://127.0.0.1:8787/cache/stats/bybit
+curl http://127.0.0.1:8787/cache/jobs
+```
+
+## The `/v1/x` forwarder
+
+### `GET /v1/x/{upstream}/{path}`
+
+With `--upstream <name>=<port>`, `admind` forwards `/v1/x/<name>/<path>` to that loopback service and returns its answer
+verbatim. An unconfigured name is a 404 titled `no such upstream`; a service that does not answer is a 503.
+
+```sh
+curl http://127.0.0.1:8787/v1/x/myservice/status
+```
+
+## WebSocket stream
+
+Live data comes over one WebSocket at `/v1/stream` on the stream port. State (quotes, books, greeks, funding, tickers,
+positions, health) is sampled from the gateways' seqlock tables at a cadence, and only the current value is sent, so a
+slow client gets fewer frames, not older ones. A seqlock table is a shared-memory table a reader copies without locking
+and retries if the writer moved meanwhile. Events (order events and fills) are sequenced and never coalesced.
+
+### Connect
+
+<Steps>
+<Step>
+
+Fetch a token from the HTTP port. It lives for 60 seconds and is checked only at the upgrade.
+
+```sh
+curl http://127.0.0.1:8787/v1/stream/token
+# {"token":"...","expires_at":"..."}
+```
+
+</Step>
+<Step>
+
+Open the WebSocket on the stream port with the token in the query.
+
+```sh
+websocat "ws://127.0.0.1:8788/v1/stream?token=$TOKEN"
+```
+
+</Step>
+</Steps>
+
+An upgrade with a missing, malformed, forged or expired token is refused with 401 and the body
+`a stream token from /v1/stream/token is required`.
+
+The token is `<expiry ns>.<nonce>.<hmac-sha256 hex>`. Without `--stream-secret`, `admind` signs tokens with a random
+secret drawn at start, so outstanding tokens die with the process. With `--stream-secret env:NAME`, `file:PATH` or
+`exec:CMD`, the secret comes from that [reference](/docs/reference/configuration#secret-references) and must be at
+least 16 bytes; a literal value is refused. The token route exists because a browser sends no basic auth on a WebSocket
+upgrade: a proxy can protect the token route and let the upgrade through.
+
+### Client messages
+
+Each message is a JSON object of at most 64 KiB. `id` is your handle for the subscription, 1 to 64 characters; it comes
+back on the ack and on every frame. A connection holds at most 64 subscriptions.
+
+```json
+{"op":"subscribe","id":"q1","quotes":["<instrument_id>", "..."]}
+{"op":"subscribe","id":"b1","book":"<instrument_id>","levels":10}
+{"op":"subscribe","id":"t1","trades":"<instrument_id>"}
+{"op":"subscribe","id":"g1","greeks":["<instrument_id>"],"hz":4}
+{"op":"subscribe","id":"a1","events":["orders","fills"]}
+{"op":"unsubscribe","id":"q1"}
+```
+
+| Field | Type | Meaning |
+| :-- | :-- | :-- |
+| `op` | string | `subscribe` or `unsubscribe` |
+| `id` | string | required, 1 to 64 characters |
+| `quotes`, `greeks`, `funding`, `ticker` | array of instrument ids | sampled state for those instruments |
+| `book` | instrument id | one order book ladder |
+| `trades` | instrument id | one instrument's prints |
+| `levels` | positive integer | book depth per side; default 25, at most 100 |
+| `events` | array of strings | `orders`, `fills`, `positions`, `health` |
+| `hz` | number | asked cadence for sampled state |
+
+`positions` and `health` are asked for through `events` but are sampled state. Asking for `recon` is refused with a 501
+problem frame: reconciliation breaks have no live channel, so read `GET /v1/recon-breaks`.
+
+### Cadence
+
+Without `hz`, the server picks a rate per subscription: quotes at 30 Hz for one instrument and 10 Hz for several, a
+book at 5 Hz for one ladder and 1 Hz for several, trades at 10 Hz, and greeks, funding, tickers, positions and health
+at 1 Hz. An asked `hz` is clamped to between 0.1 Hz and 30 Hz, the server's own sampling rate, and to 10 Hz for trades.
+The ack states the rate the server will use. Order and fill events are not sampled: they are sent as fast as the socket
+takes them.
+
+### Server frames
+
+Every frame has a `type`; frames for a subscription carry its `id`.
+
+| `type` | Payload | When |
+| :-- | :-- | :-- |
+| `ack` | `id`, and `hz` for sampled state | a subscribe or unsubscribe was accepted |
+| `quotes` | `ts`, `quotes`: array of quotes | the best bid and ask of the subscribed instruments changed |
+| `book` | `ts`, `book` | the ladder changed |
+| `trades` | `snapshot` (boolean), `trades` | prints of the instrument; the first frame is a snapshot |
+| `greeks` | `ts`, `greeks` | option greeks |
+| `funding` | `ts`, `funding` | funding rows |
+| `ticker` | `ts`, `ticker` | ticker rows |
+| `positions` | `ts`, `positions` | positions as the venues report them |
+| `health` | `ts`, `health` | gateway health |
+| `event` | `seq`, `event` | one order event or fill |
+| `gap` | `missed` | the execution ring overran and that many events were lost; refetch over REST |
+| `problem` | `problem`: a Problem | a refused message or subscription |
+
+A message that is not valid answers a `problem` frame with status 400 (`op must be subscribe or unsubscribe`,
+`subscription id must be 1 to 64 characters`, `instrument id must be digits`, `hz must be a number`,
+`levels must be a positive whole number`). A 65th subscription answers `too many subscriptions` with status 429, and
+unsubscribing an unknown id answers `no such subscription` with 404.
+
+## Related
+
+- [Client API](/docs/reference/client-api) for the signed interface that `apid` serves to other machines
+- [Command line](/docs/reference/cli#admind) for `admind`'s flags
+- [Troubleshooting](/docs/reference/troubleshooting)

@@ -1,0 +1,349 @@
+---
+title: Risk and limits
+description: The pre-trade risk gate in strategyd, the limits file, desk capital, books and their states, and how a refusal is reported.
+---
+
+Every new order in raikiri passes one pre-trade gate inside `strategyd` before it reaches a gateway's command ring.
+This page describes what that gate checks and in which order, the limits file that configures it, the capital figure
+it waits for, the books that limits and halts apply to, and where a refusal shows up.
+
+## Where the gate sits
+
+A strategy's `submit`, a manual order from the admin API, a client order from `apid` and a child order from the
+router all end in the same function in `strategyd`. It does three things before it journals the command and pushes
+it to the ring:
+
+1. It finds the gateway that serves the instrument. With none attached the order is refused as `VenueDown`.
+2. It runs the duplicate-order check.
+3. It assembles the book's exposure (position, working orders, the current quote) and runs `oms::RiskGate::check`.
+
+The gate itself is a pure function of the order and that exposure. It holds no clock and no state, so replaying the
+same stream reaches the same verdicts. Cancels never consult it: a cancel always goes out.
+
+## Books
+
+A book is who an order belongs to. Its id is a 16-bit number, the same number as the strategy id in the top bits of
+the client order id, so every order, fill and position carries its book. A book has one of five kinds:
+
+| Kind | Name | Opened |
+| :-- | :-- | :-- |
+| strategy | the instance's name | when the strategy starts |
+| manual | `manual` (shared) or `manual:<login>` | on the operator's first order |
+| client | `client:<name>` | by `POST /v1/books`, for the client API |
+| hedge | `hedge` | on first use |
+| desk | `desk` | by `strategyd`, to receive internal-crossing fees |
+
+Ids below 1024 are picked by a person for a strategy (`--strategy type:id`). The registry hands out ids from 1024 up
+to 32767 for the other kinds, and an id is never reused. `GET /v1/books` lists every book on record.
+
+Limits, order counts, loss tracking and state are all per book.
+
+### States
+
+A book is `active`, `reducing` or `halted`.
+
+| State | What passes |
+| :-- | :-- |
+| `active` | Everything the limits allow. |
+| `reducing` | Only orders that shrink the book's position on their instrument, counting same-side working orders as already filled. |
+| `halted` | Only cancels. |
+
+The desk as a whole has a state too, `active` or `halted`. A book's effective state is the stricter of its own and
+the desk's.
+
+A halt always goes through a kill: `POST /v1/risk/books/{id}/kill` halts one book and cancels its open orders, and
+`POST /v1/risk/kill` halts the desk and cancels every open order. Positions stay as they are. The halt is written to
+`strategyd`'s settings file before the cancels go out and survives a restart. If the file cannot be written the halt
+still holds in memory and the answer says that it will not survive a restart. A cancel that found its ring full is
+sent again.
+
+Only a person lifts a halt. `POST /v1/risk/resume` lifts the desk's, and a book that was halted on its own stays
+halted. `POST /v1/risk/books/{id}/state` moves one book to `reducing` or back to `active`.
+
+Three things halt or restrict a book without a person:
+
+- A refusal for `RepeatedExecution` (the book keeps filling and re-entering) halts the book and cancels its orders.
+  The order that tripped it was not sent.
+- A daily loss past its level moves the book to `reducing` or `halted` when its loss action says so.
+- A book found past its short-option vega or gamma limit by the 5-second check may not sell more options.
+
+## Desk capital
+
+The desk's capital is one dollar figure that a person declares. Until it exists, the gate refuses every new order
+with `no desk capital has been set`, and cancels pass. A fresh data directory therefore trades nothing.
+
+Capital exists for two reasons. Money limits can be written as a percent of it, and a declared figure is a person's
+statement that the limits were looked at before the first order.
+
+Declare it with `POST /v1/risk/capital`. A raise needs `confirm`, and the first figure counts as a raise. The change
+applies at once and is written to the audit log as `risk.capital.set`.
+
+`strategyd --seed-capital <dollars>` sets a first figure from the command line. It never replaces a figure that is
+already saved, and it is recorded as `risk.capital.seed` by `cli`. When every attached gateway is the simulated venue
+and no `--seed-capital` is given, `strategyd` seeds 1000000 by itself, which is why `make demo` trades without this
+step.
+
+## The limits file
+
+`strategyd` reads `risk.yaml` from the config directory, or the file named with `--risk <path>`. A named file must
+load: a parse error or an invalid value ends the process with exit code 2. If no `--risk` is given and the default
+file does not exist, `strategyd` logs a warning and runs with `max_open_orders: 64` and `max_price_band_bp: 500`
+only, so no notional limit applies.
+
+```yaml title="config/risk.yaml"
+defaults:
+  max_open_orders: 64
+  max_price_band_bp: 500
+  max_order_notional: 20
+  max_instrument_notional: 20
+  max_strategy_notional: 100
+  max_orders_in_window: 100
+  order_window_ms: 1000
+  max_repeat_entries: 120
+  repeat_window_ms: 60000
+  max_quote_age_ms: 10000
+strategies:
+  # make demo quotes one sim lot, $50 of btc; demo-maker trades only the sim venue
+  # a maker quotes the same price again after a fill, so it opts out of the duplicate check
+  demo-maker: { max_order_notional: 100, max_instrument_notional: 200, max_strategy_notional: 400, max_repeat_entries: 0, duplicate_window_ms: 0 }
+```
+
+`defaults` applies to every book. `strategies` is keyed by a book's name or its id as text, and a field set there
+replaces the default. When both a name entry and an id entry exist, the name's wins.
+
+Notional limits are whole units of the instrument's quote currency. Lots are the instrument's size increment.
+
+| Key | Type | In the committed file | When the key is absent | Meaning |
+| :-- | :-- | :-- | :-- | :-- |
+| `max_open_orders` | integer | 64 | 64 | Most orders a book may have open. Cannot be 0 and cannot be turned off. |
+| `max_price_band_bp` | integer, bp | 500 | off | How far a limit price may sit from the mid of the current quote. Skipped when there is no two-sided quote. Omit the key to turn it off. |
+| `max_order_notional` | integer | 20 | off | Value of one order. |
+| `max_instrument_notional` | integer | 20 | off | Worst-case open value on one instrument after this order. |
+| `max_strategy_notional` | integer | 100 | off | The same, summed over every instrument of the book. |
+| `max_lots` | map of `spot`, `perp`, `future`, `option` to lots | not set | off | Lot ceiling per order by instrument kind. A fat-finger backstop only, since a lot is a different amount on every instrument. |
+| `max_orders_in_window` | integer | 100 | off | Orders a book may send inside `order_window_ms`. 0 is off. A count holds at most 1024 orders. |
+| `order_window_ms` | integer, ms | 1000 | 1000 | The sliding window for the line above. Cannot be 0. |
+| `max_repeat_entries` | integer | 120 | off | Fill-then-re-entry cycles on one instrument inside `repeat_window_ms`. 0 is off. |
+| `repeat_window_ms` | integer, ms | 60000 | 60000 | The window for the line above. Cannot be 0. |
+| `max_quote_age_ms` | integer, ms | 10000 | off | Oldest quote an order that opens or adds may lean on. 0 is off. |
+| `duplicate_window_ms` | integer, ms | not set | 1000 | How long an identical order counts as a duplicate. 0 lets a book repeat itself on purpose. |
+| `max_option_premium` | integer | not set | off | Premium of one option order, in quote units. |
+| `max_option_open_lots` | integer, lots | not set | off | Worst-case open option contracts per instrument. |
+| `max_naked_short` | integer, USD | not set | off | Worst-case value across the book's short options. |
+| `max_short_vega`, `max_short_gamma` | integer, USD | not set | off | Magnitude of the book's net vega and gamma, checked every 5 s. |
+| `short_margin_buffer_bp` | integer, bp | not set | 500 | Spare margin a short option opening must leave, because the margin figure is an estimate. |
+
+Two keys sit beside `defaults` and `strategies`. `notify_webhook` is a credential reference (`env:`, `file:` or
+`op:`), never the URL itself, and notices are posted there as well as logged; unset sends nothing. `internal_cross`
+is described [below](#internal-crossing).
+
+### Limits set by a person
+
+The file is the bottom of three rows. Above it sits a defaults row and one row per book, both saved by `strategyd`
+in `risk/settings.json` under its data directory and changed through `POST /v1/risk/defaults` and
+`POST /v1/risk/books/{id}/limits`. Each of the 16 parameters in a row has a mode:
+
+| Mode | Meaning |
+| :-- | :-- |
+| `inherit` | Pass to the row below: the book, then the defaults row, then the risk file. |
+| `off` | No limit. Not allowed for `open_orders`, `order_window_ms` and `repeat_window_ms`. |
+| `absolute` | Dollars, or a whole count. |
+| `percent` | A percent of desk capital, for the money parameters only (2.5 is 2.5%). |
+
+The parameters are `order_notional`, `instrument_notional`, `book_notional`, `option_premium`, `option_open_lots`,
+`open_orders`, `price_band_bp`, `orders_in_window`, `order_window_ms`, `repeat_entries`, `repeat_window_ms`,
+`quote_age_ms`, and four loss levels that the file has no key for: `loss_1m`, `loss_5m`, `loss_1h` and `daily_loss`.
+
+The three short loss levels only notify: when a book's profit and loss moves by more than the level over one minute,
+five minutes or an hour, a `loss_speed` warning goes to the log and the webhook. `daily_loss` is measured from the
+start of the UTC day, and the day's starting figure is saved so a restart in the middle of the day keeps the loss.
+What happens past it is the row's loss action: `off` (notify only, the default), `reducing` or `halted`.
+
+A change names who makes it. A change that lets more through (a higher limit, a longer leash, a state moving towards
+`active`) is refused with `this lets more through; send confirm to go ahead` and the list of what it raises, until it
+is sent again with `confirm`. `GET /v1/risk` returns capital, the defaults row and every book's limits as set and as
+resolved, with its state and profit and loss. `strategyd` refuses to start when it cannot read its settings file,
+because a lost halt must not start trading.
+
+## The order of checks
+
+`RiskGate::check` returns at the first check that fails. The order is fixed:
+
+1. Reconciliation break: the venue and the book disagree about this instrument, or the gateway's kernel is not
+   allowing new orders (for example just after a restore from the journal).
+2. No desk capital.
+3. Book halted.
+4. Instrument undefined, then quantity undefined or not positive.
+5. Book reducing and the order does not shrink the position.
+6. Pace: the order rate, then repeated execution, then quote age.
+7. Lot ceiling for the instrument kind.
+8. A limit order without a positive price.
+9. Price band.
+10. Post-only on a market order.
+11. Open-order count.
+12. For options: open contracts and premium, then the short-option checks (greeks breach, naked short, margin).
+13. Notional: per order, per instrument, per book.
+
+### How exposure is counted
+
+The gate reasons about the worst case. Working orders on the same side as the new order count as filled, and working
+orders on the opposite side are not netted against them. An order that passes therefore cannot push the book past a
+limit however the working orders end.
+
+A limit order is valued at its own price. A market order is valued at the ask for a buy and the bid for a sell, and
+is refused with `market order with no touch to value it at` when that side is missing. The instrument limit values
+the whole worst-case position at this order's price. The book limit adds the open notional on the book's other
+instruments, and refuses with `the strategy holds exposure that has no quote to value it` if one of them cannot be
+valued.
+
+An order that does not grow the worst case is never held back by a notional limit, so a reduction always passes,
+even when its exit price puts it above the per-order cap the entry fitted under. The quote-age check likewise skips
+orders that shrink the position: a quiet market must not trap a position.
+
+### Quote age
+
+With `max_quote_age_ms` set, an order that opens or adds is refused when the quote behind it is older than the limit.
+Age is the order's creation time minus the time this host received the BBO. An instrument with no quote at all counts
+as too old.
+
+### Duplicate orders
+
+Before the gate, a guard compares the order with those the book sent recently. Two orders are the same when book,
+instrument, side, price, quantity and `repeat_key` are all equal. If one of that shape went out inside
+`duplicate_window_ms` and has not been withdrawn, the new one is refused as `Duplicate`, nothing is sent and the
+earlier order stands. An order counts as withdrawn once it can no longer execute or was asked to stop. An order that
+filled is never withdrawn, since a double click after an instant fill is the case the guard exists for. The guard
+remembers the last 4096 orders.
+
+A book that repeats itself on purpose sets `duplicate_window_ms: 0`. An algorithm that sends equal slices sets a
+different `repeat_key` on each, as the router does.
+
+This is separate from `max_repeat_entries`, which counts a book that fills on an instrument and enters again, and
+halts the book when the count passes the limit.
+
+## What a refusal looks like
+
+A strategy sees one of four `RejectReason` values from `submit`: `Risk`, `Duplicate`, `VenueDown` or `Capacity`. The
+value does not say which limit refused.
+
+`strategyd` logs each gate refusal as a warning that names the order, the symbol, the limit, the value it would have
+reached and the order's notional:
+
+```text title="format string from apps/strategyd/main.cpp"
+strategyd: risk refused coid={} on {} — {}
+```
+
+Every refusal also becomes one line of the audit log, a JSON-lines file with a hash chain:
+
+```text title="layout from libs/audit/include/raikiri/audit/line.hpp"
+{"seq":N,"ts":"N","actor":"..","action":"..","subject":"..","detail":{..},"prev":"hex"}
+```
+
+For a refused order `action` is `order.refused`, `actor` is the book as `strategy:<id>`, `manual:<id>`, `client:<id>`
+or `hedge:<id>`, `subject` is `order:<client order id>`, and `detail` holds `why`, `instrument`, `symbol`, `side`,
+`price_ticks`, `qty_lots`, `limit`, `value` and `notional`. `limit` and `value` are lots for the lot limits and
+quote units scaled by 10^9 for the notional limits. `why` is the gate's own text or one of the kernel's reasons:
+`no_gateway`, `duplicate_order`, `duplicate_order_id`, `order_store_full`, `ring_full` or
+`reduce_only_not_reducing`.
+
+`GET /v1/audit` reads the log back, filtered by actor, action or subject, and `GET /v1/audit/status` verifies each
+stream's hash chain. The hash is unkeyed: it catches edits, deletions and reordering, not a full rewrite of the
+chain. `strategyd --audit-fsync never|batch|entry` sets how often the file is synced and `--audit-retain-days <n>`
+how long days are kept.
+
+The gate's reasons, as they appear in `why`:
+
+| Reason | Text |
+| :-- | :-- |
+| `ReconBreak` | venue and book disagree on this instrument |
+| `NoCapital` | no desk capital has been set |
+| `BookHalted` | the book is halted: only cancels pass |
+| `BookReducing` | the book is reducing: only orders that shrink the position pass |
+| `BadInstrument` | instrument is undefined |
+| `BadQty` | quantity is undefined or not positive |
+| `BadPrice` | limit order with no price, or market order carrying one |
+| `BadFlags` | post-only on a market order |
+| `OrderRate` | order rate limit for this book |
+| `RepeatedExecution` | the book keeps filling and re-entering |
+| `StaleQuote` | the quote behind this order is too old |
+| `QtyTooLarge` | lot ceiling for this instrument kind |
+| `PriceBand` | price outside the band around the reference |
+| `TooManyOpen` | too many open orders |
+| `LongLimit`, `ShortLimit` | long exposure limit, short exposure limit |
+| `NoPrice` | market order with no touch to value it at |
+| `Unpriceable` | instrument cannot be valued in its quote currency |
+| `UnpricedExposure` | the strategy holds exposure that has no quote to value it |
+| `OrderNotional` | per-order notional limit |
+| `InstrumentNotional` | open notional limit per instrument |
+| `StrategyNotional` | open notional limit per strategy |
+| `NoUnderlying` | coin-premium option with no underlying price to value it |
+| `OptionPremium` | per-order option premium limit |
+| `OptionLots` | open option contracts limit per instrument |
+| `NakedShort` | naked short option exposure limit |
+| `ShortMarginUnknown` | opening a short option with no margin figure to check |
+| `ShortMargin` | estimated short option margin exceeds what the venue has available |
+| `ShortGreeks` | the book is past its short vega or gamma limit, so it may not sell more options |
+
+The long and short lot limits exist in the gate and are unlimited by default. The limits file has no key for them.
+
+## Internal crossing
+
+Internal crossing matches an arriving order of one client book against the opposite interest of another client book
+inside `strategyd`, without sending either part to a venue. It is off unless a person turns it on, for the desk as a
+whole and then book by book and instrument by instrument. `strategyd` logs `internal crossing is ON` at start when it
+is.
+
+```yaml title="risk.yaml keys read by libs/config (defaults shown)"
+internal_cross:
+  enabled: false
+  max_spread_bp: 20
+  max_quote_age_ms: 1000
+  hold_ms: 0
+  against_desk: false
+  books:
+    "client:acme": { enabled: true, fee_bp: 0, instruments: ["BTC/USDT:perp"] }
+```
+
+Settings saved from the API (`POST /v1/risk/internal`, `POST /v1/risk/internal/books/{name}`) are kept in
+`risk/internal_cross.json` under the data directory and win over the file.
+
+The planner is a pure function of the arriving order, the opposite orders (oldest first), the venues' quotes and the
+fees:
+
+- The reference is the best bid and best ask over the venues with a live quote. A quote older than
+  `max_quote_age_ms` is left out, and a stale quote on the listing itself refuses the cross. A crossed reference or a
+  spread wider than `max_spread_bp` refuses it too.
+- The price is the mid on the instrument's tick grid. Between two clients a tie rounds to the even tick. With no tick
+  inside the touch nothing crosses.
+- Both orders' limits must allow the price, and each side's price after its `fee_bp` must be no worse than the venue
+  touch.
+- Two orders of the same book never cross.
+- The counterparty's own risk gate is asked again for the lots it would take.
+- A fill-or-kill order that cannot cross whole crosses nothing.
+- With `against_desk`, a client may also trade against the hedge book, and only in the direction that shrinks it.
+
+An arriving order waits up to `hold_ms` for an opposite one (zero is not at all). Whatever a cross leaves goes to the
+venue as an ordinary order for the remaining quantity. A reduce-only order on a crossing book is checked against the
+book's own position, because the venue account can be flat while the book holds a position it crossed internally,
+and the reduce-only flag is removed from the part sent to the venue for the same reason.
+
+A cross moves lots between books and none at the venue, so the sum of the books still equals the venue position that
+reconciliation compares. `GET /v1/risk/internal` shows the switches, crossed volume and what the desk carries for its
+clients per instrument.
+
+## Limits
+
+- The gate checks orders before they are sent. It does not flatten a position: a halt cancels orders and leaves the
+  position as it is.
+- Risk state lives in one `strategyd`. Two `strategyd` processes do not share limits or capital.
+- `RejectReason::Risk` carries no detail to the strategy. Read the log or the audit log.
+- The 1-minute, 5-minute and 1-hour loss levels notify and do nothing else.
+- Lot ceilings are per instrument kind, not per instrument.
+
+## Related
+
+- [Life of an order](/docs/concepts/order-path)
+- [Write a strategy](/docs/guides/strategy)
+- [Order routing](/docs/concepts/routing)
+- [Admin API reference](/docs/reference/admin-api)
+- [Configuration reference](/docs/reference/configuration)

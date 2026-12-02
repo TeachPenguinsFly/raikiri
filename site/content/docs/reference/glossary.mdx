@@ -1,0 +1,210 @@
+---
+title: Glossary
+description: Terms used across the raikiri documentation, defined the way the code uses them.
+---
+
+This page defines the terms the documentation uses, in alphabetical order. Where a word has two meanings in trading,
+the entry says which one raikiri means.
+
+## Account
+
+One venue and one market served by one `gatewayd` process. The account's name is also its segment name: `bybit` is the
+perpetual gateway and `bybit-spot` the spot one beside it. Flags, API parameters and metrics labels all use this name.
+
+## Algo
+
+The client API's word for a parent order. A client starts one with `POST /api/v1/algos` and `apid` forwards it to the
+router as a parent order on the client's book.
+
+## Audit stream
+
+An append-only log of who did what and why it was allowed or refused, written per process under the data directory's
+`audit/` and by `apid` under its state directory. Entries form a hash chain per day, so an edit, deletion or reordering
+is detectable. `auditcheck` and `GET /v1/audit/status` verify a chain.
+
+## Book
+
+Who an order belongs to. A book is a strategy, `manual:<login>` for a person, the shared `manual`, `client:<name>` for
+an API client, or `hedge`. A book's id is the strategy half of the client order id and is never handed out twice.
+Positions, limits and P&L are kept per book. This is not the order book of a market, which the documentation calls an
+order book or ladder.
+
+## Broadcast ring
+
+A shared-memory ring with a single producer and many readers, used for streams of events such as trades. A reader that
+is lapped while copying detects it and reports an overrun instead of returning a torn record.
+
+## Catalogue
+
+The list of instruments a gateway loaded from its venue, with each instrument's tick size, lot size and contract
+terms. The gateway publishes it in its segment before it subscribes to market data, because adapters need tick and lot
+sizes to map frames.
+
+## Child order
+
+An ordinary order sent by the router on behalf of a parent order. A child passes the risk gate like any other order,
+is journalled, and carries its parent's id. Children outlive the parent's in-memory state across a restart.
+
+## Client
+
+The party an API key acts for, named by `client_id` in the key file. Several keys can share one client. Each client has
+exactly one book, `client:<client_id>`, and sees only its own orders, fills and algos.
+
+## Client order id
+
+The id raikiri gives an order: the packed pair of strategy id and sequence number, written as decimal digits. It
+identifies the order across the journal, the APIs and the venue.
+
+## Command ring
+
+The shared-memory ring through which order commands reach a gateway. Each ring has one writer, held by a lease: one
+`strategyd` per account for strategy orders, and one `admind` for orders placed by hand.
+
+## Decimal
+
+An exact number with up to nine decimal places. The APIs carry decimals as strings; internally they are 64-bit counts
+of billionths, which bounds the magnitude at about nine billion. Floats are never used for prices or sizes.
+
+## Desk
+
+The part of `admind` that places orders by hand. It mints client order ids under a reserved strategy id and writes the
+order to the gateway's command ring. Client API orders also enter through the desk.
+
+## Desk capital
+
+The figure a person declares as the capital the desk trades with. Limits can be set as a percent of it. Until it is
+declared, the risk gate refuses every new order and lets cancels pass; a raise needs explicit confirmation.
+
+## Epoch
+
+On the client stream, the identifier of one run of `apid`. A sequence number from another epoch means nothing, so a
+client that resumes with an old epoch receives a gap.
+
+## Gap
+
+A stream frame that says events were lost: a ring overran, or a resume asked for events that are no longer held. The
+receiver refetches the current state over REST.
+
+## Gateway
+
+A `gatewayd` process. It connects to one venue and market, normalises market data into fixed-point ticks and lots,
+writes it to its shared-memory segment, journals it, and, when it holds credentials, sends orders and reports
+executions.
+
+## Heartbeat
+
+A gateway's periodic write that tells readers its process is alive. `strategyd` refuses to start on a segment whose
+owner sends no heartbeat for 10 seconds. The client stream has its own heartbeat frame every 5 seconds.
+
+## Idempotency key
+
+A client-chosen string sent with every mutating client API call. A repeat with the same key and the same request
+returns the first answer and does nothing, so a retried request never places a second order. `apid` remembers keys for
+24 hours and across restarts.
+
+## Instrument id
+
+The packed 64-bit word that identifies an instrument: venue, market and symbol. The APIs write it as decimal digits in
+a string because it exceeds what a JSON number holds exactly.
+
+## Internal crossing
+
+The desk matching its own clients' orders against each other instead of sending them to a venue. It is off unless
+enabled in `risk.yaml` or on the risk page, and every change is audited.
+
+## joe
+
+The order router inside `strategyd`, enabled with `--joe <strategy id>`. It works parent orders: slicing them in time
+(`twap`, `vwap`, `pov`), sending them at once across venues (`sor`), resting them (`iceberg`, `pegged`) or holding them
+until a trigger price (`stop`, `take_profit`, `trailing_stop`).
+
+## Journal
+
+An append-only, binary record of everything a process saw or did: market data and executions for a gateway, orders and
+decisions for `strategyd`. Journals are the source PostgreSQL is filled from and the input of `replay`.
+
+## Journal segment
+
+One file of a journal, 256 MiB by default. A gateway keeps the eight newest per account unless
+`RAIKIRI_JOURNAL_RETAIN` says otherwise.
+
+## Layout version
+
+The version number of the shared-memory layout, 16 in this release. A reader and a writer built with different
+versions refuse to attach instead of misreading each other, so gateways and their readers are upgraded together.
+
+## Lot
+
+The smallest size step of an instrument. Quantities are held as whole numbers of lots, and an order whose size is off
+the lot is refused before it is queued.
+
+## Parent order
+
+A large order the router works over time or across venues by sending child orders. Parents live in `strategyd`'s
+memory, so a restart forgets them while their children stay on record.
+
+## Problem
+
+The error shape of both APIs: `application/problem+json` with `title`, `status` and optional `detail`. The client API
+adds a stable `code` to program against.
+
+## Reader slot
+
+One of 32 places in a segment where a reading process registers itself. A reader that finds no free slot still reads,
+unlisted, and logs a warning.
+
+## Recon break
+
+A recorded disagreement between what a book holds and what the venue reports, found by reconciliation. A break can halt
+trading on the affected gateway until it is resolved. `GET /v1/recon-breaks` lists them.
+
+## Reference mid
+
+One mid price per asset that `refd` computes as the weighted median of the venues' mids, leaving out books that are
+stale, crossed, too wide or outliers. It is published in the `ref.mid` segment.
+
+## Risk gate
+
+The checks inside `strategyd` that every order passes before it reaches a gateway: desk capital, notional limits, the
+price band, order rates and the book's state. A refused order is recorded as `denied` with the reason.
+
+## Runtime directory
+
+Where shared-memory segments and stats snapshots live: `RAIKIRI_RUNTIME_DIR`, else `$XDG_RUNTIME_DIR/raikiri`, else
+`/tmp/raikiri-<uid>`. Processes find each other through it, so they must agree on it.
+
+## Secret reference
+
+A string that says where a secret is, not what it is: `env:NAME`, `file:PATH`, `exec:CMD` or `op://...`. Programs
+resolve it at start into locked memory.
+
+## Segment
+
+A shared-memory file. Each gateway owns one, `shm/gw.<account>` under the runtime directory, 64 MiB in size, holding
+its catalogue, seqlock tables, broadcast rings and command rings. `refd` owns `shm/ref.mid`.
+
+## Seqlock table
+
+A shared-memory table with one writer and lock-free readers, used for current values such as the best bid and ask. A
+reader copies a cell and checks a version counter; if the writer moved meanwhile, the reader retries. Readers never
+block the writer.
+
+## Stats snapshot
+
+A JSON file each gateway writes every 5 seconds with its subscriptions, message rates, clock estimate and latency
+series. `admind` serves the snapshots at `/cache/stats` and renders them as Prometheus metrics.
+
+## Strategy id
+
+A 16-bit number that identifies a strategy and forms the upper half of every client order id it produces. Id 1 is
+reserved for orders placed by hand, so strategies start at 2.
+
+## Tick
+
+The smallest price step of an instrument. Prices are held as whole numbers of ticks, and an order whose price is off
+the tick is refused before it is queued.
+
+## Upstream
+
+A loopback service that `admind` forwards requests to, configured with `--upstream <name>=<port>`. The upstream named
+`strategyd` carries the risk and routing routes.

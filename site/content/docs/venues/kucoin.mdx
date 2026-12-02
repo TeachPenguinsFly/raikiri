@@ -1,0 +1,125 @@
+---
+title: KuCoin
+description: The KuCoin adapter, covering spot and futures with token-minted sockets and a separate order socket.
+---
+
+The KuCoin adapter serves spot and perpetual futures. KuCoin hands out its socket address and a token over REST before
+every connection, so market data, the private stream and reconnects all begin with a token request; orders go over a
+dedicated WebSocket with REST as the fallback.
+
+## Start a gateway
+
+```sh
+gatewayd --venue=kucoin --market=perp \
+         --api-key=env:KUCOIN_KEY --api-secret=env:KUCOIN_SECRET --passphrase=env:KUCOIN_PASSPHRASE
+gatewayd --venue=kucoin --market=spot
+gatewayd --venue=kucoin --market=perp --feed=uta
+```
+
+`--market` accepts `perp` and `spot`. `--feed` selects between two market-data trees:
+
+| Value | Feed |
+| :-- | :-- |
+| empty | The classic topics described below. |
+| `uta` | The unified account's feed: one `obu` channel carries both the quote and the ladder and needs no REST seed. |
+| `uta:<depth>` | The same with another `obu` depth. The default is `increment@10ms`. |
+
+Any other value is logged as unknown and the classic feed is kept. The same value can be set as `market_data_feed` in
+`config/venues.yaml`.
+
+## Markets and symbols
+
+Symbols are KuCoin's own. Futures symbols use KuCoin's contract naming, where bitcoin is `XBT`: `XBTUSDTM`. Futures
+are sized in lots. The contract row's `multiplier` is stored as the instrument's contract value, and candle and trade
+volumes on futures are lot counts.
+
+The futures contract list (`/api/v1/contracts/active`) mixes perpetuals with dated contracts, and only a type field
+tells them apart. The adapter serves the perpetuals.
+
+## Market data
+
+REST is `api-futures.kucoin.com` for futures and `api.kucoin.com` for spot. There is no fixed socket host: the adapter
+posts to `/api/v1/bullet-public` on the market's REST host, and the answer names the socket endpoint and a token. One
+token serves the whole pool. A token expires, so every reopen fetches a new one; at runtime the request is made
+without blocking the gateway loop and has its own deadline, so a lost answer cannot stall reconnection.
+
+| Channel | Spot topic | Futures topic |
+| :-- | :-- | :-- |
+| `bbo` | `/spotMarket/level1` | `/contractMarket/tickerV2` |
+| `trades` | `/market/match` | `/contractMarket/execution` |
+| `depth` | `/spotMarket/level2Depth50` | `/contractMarket/level2` |
+| `funding` | none | `/contract/instrument` (funding and mark) |
+
+The two depth topics differ. Spot's `level2Depth50` republishes the top 50 levels on every push, so there is no seed
+and no chain. Futures' `level2` is incremental: the first change for a contract triggers a REST snapshot from
+`/api/v1/level2/snapshot`, the triggering frame is buffered behind it, and later changes chain from the snapshot. When
+a socket reopens, only the books it fed are invalidated and each cold futures book is seeded again. A refused seed is
+retried by the gateway loop, not only on the book's next change.
+
+On the `uta` feed the applied book's top is the quote, so one frame yields both. That feed has no funding topic.
+Funding then comes from the catalogue poll, which covers every contract in one call and also supplies the futures
+24-hour volume. On spot the 24-hour volume and every pair's top come from `/api/v1/market/allTickers`.
+
+KuCoin accepts 100 topic and symbol pairs per connection and drops the excess without an error, which is why the pool
+is capped there and opens more sockets. It also closes a connection whose application ping stops, so the adapter pings
+every socket.
+
+## Order entry
+
+Orders are sent on KuCoin's order socket, `wsapi.kucoin.com` at `/v1/private`, which serves spot and futures alike and
+takes the key, timestamp and signatures in its query string. While it is not ready, orders go over REST:
+`/api/v1/hf/orders` on spot and `/api/v1/orders` on futures.
+
+| Command field | KuCoin field |
+| :-- | :-- |
+| Limit or market | `type`: `limit`, `market` |
+| Time in force | `timeInForce`: `GTC`, `IOC`, `FOK` |
+| Post-only flag | `postOnly`, accepted only with `GTC` |
+| Reduce-only flag | futures only; refused on spot, which has no position to reduce |
+| Client order id | `clientOid`, up to 40 characters |
+
+Cancel is by client order id, on a path ending `client-order/<clientOid>`. Amend is not offered: the order socket has
+no amend operation in the classic API, and although spot has a REST alter endpoint, futures has none, so the
+capability row reports no amend for the venue. A batch of cancels is sent as individual cancels, because KuCoin's
+cancel-all would also cancel orders outside the batch.
+
+Futures orders omit the leverage field, because sending it switches the order to isolated margin. No leverage or
+margin-mode endpoint is among the paths the adapter calls.
+
+## Private stream and reconciliation
+
+The private stream follows the `ListenKey` model in KuCoin's form. A signed POST to `/api/v1/bullet-private` returns a
+token, the adapter connects with it and subscribes to `/spotMarket/tradeOrders` or `/contractMarket/tradeOrders`. A
+socket without that topic would look like a quiet account, so a failed subscribe is treated as a failure. Every
+reopen asks for a new token, and an authentication failure is not retried on a timer.
+
+The poller reads open orders on both markets, and positions, fills, balances and funding charges on futures. Balances
+come from `/api/v1/account-overview`, one settlement currency per call. Funding history is per symbol on KuCoin, so
+the adapter asks for every symbol held now or closed since its cursor. Spot fills are not pulled, because the spot
+fills endpoint needs a symbol, and the spot wallet sits on another host.
+
+## Authentication
+
+KuCoin signs with three credentials: `--api-key`, `--api-secret` and `--passphrase`. The passphrase is sealed with the
+secret once the secret has loaded, so it cannot be used without one.
+
+## Rate limits
+
+The `kucoin` entry uses one REST bucket over KuCoin's 30-second window: 1,800 units per 30 s, 180 reserved for orders.
+Most requests cost 1. The listed exceptions are the book snapshot and the contract list at 3, the funding rate at 2,
+and the two token requests at 10 each.
+
+Sockets carry 100 subscriptions each, up to 32 sockets, with one subscribe frame per 120 ms per socket. Market-data
+REST asks the rate budget before the connection pool, so a request the pool then drops has still spent its cost.
+
+## Testnet
+
+KuCoin has no testnet, and the adapter has no test hosts. `--testnet` does not move it off production.
+
+## Known limits
+
+- No amend, and no leverage or margin-mode control.
+- No spot fill, balance or position pull.
+- Dated futures are not served.
+- Candle history comes from `/api/v1/kline/query` on futures (500 minutes a call) and `/api/v1/market/candles` on spot
+  (1,500 a call).

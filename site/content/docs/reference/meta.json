@@ -1,1 +1,1 @@
-{ "title": "Reference", "pages": ["apis", "cli", "releases", "faq"] }
+{"title": "Reference", "pages": ["apis", "admin-api", "client-api", "cli", "configuration", "metrics", "troubleshooting", "faq", "glossary", "releases"]}

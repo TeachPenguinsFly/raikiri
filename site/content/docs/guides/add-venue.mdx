@@ -1,43 +1,301 @@
 ---
 title: Add a venue
-description: The shape of a venue adapter and the steps to add one.
+description: The files of a venue adapter, the four places it is registered, its capability row, fixtures, tests and the checks to run.
 ---
 
-Each venue is a library under `libs/venues/<name>`. A market-data adapter is about 3,500 lines: catalogue, symbol map,
-book, envelope dispatch, REST builder and WebSocket client. Order entry adds a signer, an execution client and the
-reconciliation pulls. Bybit is a good one to copy.
+A venue adapter is a static library under `libs/venues/<name>` that turns one exchange's REST and WebSocket API into
+the three interfaces a gateway drives: an instrument source, a data client and an execution client. This page walks
+through the Bybit adapter file by file and then lists the steps to add your own, from captured fixtures to the
+capability row and the generated venue table.
+
+## Prerequisites
+
+- A build that passes its tests ([quickstart](/docs/start/quickstart)).
+- The venue's API documentation and an unauthenticated connection to it for capturing fixtures.
+- Familiarity with [instruments](/docs/concepts/instruments): every price and size downstream is an integer count of
+  the instrument's tick (smallest price step) and lot (smallest size step), so the catalogue mapping has to be exact.
+
+## Anatomy of an adapter
+
+Bybit is the adapter to copy. It serves spot, perpetuals and options, sends orders over both the WebSocket trade API
+and REST, and is about 5,000 lines: 960 in public headers and 4,000 in sources. An adapter with market data only is
+roughly the first half of the list below.
 
 ```txt
 libs/venues/bybit/
-├── include/raikiri/venues/bybit/   public headers: book, errors, terms
+├── CMakeLists.txt                     the raikiri::venue_bybit library
+├── include/raikiri/venues/bybit/
+│   ├── bybit_venue.hpp          10    declares register_adapter()
+│   ├── endpoints.hpp            50    hosts and paths, live and testnet
+│   ├── ws.hpp                   85    topic names, book tiers, subscribe frame builder
+│   ├── envelope.hpp             84    classifies an inbound frame by topic
+│   ├── book.hpp                 91    snapshot and delta book with gap detection
+│   ├── market_data.hpp          93    wire shapes of trades and tickers
+│   ├── catalogue.hpp            48    wire shape of an instruments-info row
+│   ├── map.hpp                  69    wire shapes to domain records
+│   ├── rest.hpp                105    the signed request builder
+│   ├── orders.hpp               98    order and execution frames
+│   ├── positions.hpp            40    position rows
+│   ├── account.hpp              69    wallet balance rows
+│   ├── terms.hpp                26    fee rates and risk-limit tiers
+│   ├── trade.hpp                59    frames of the WebSocket trade socket
+│   └── errors.hpp               36    venue error codes to error classes
 └── src/
-    ├── venue.cpp          registration and wiring
-    ├── instruments.cpp    the catalogue: symbols, tick, lot, minimums
-    ├── marketdata/        public WebSocket: subscribe, parse, write to shared memory
-    ├── userstream/        private WebSocket: acks, fills, positions
-    ├── exec_client.cpp    order entry: sign, send, map errors
-    ├── rest/              REST calls: snapshots, history, reconciliation
-    └── types/             the venue's message shapes
+    ├── venue.cpp                87    the factory and register_adapter()
+    ├── state.hpp               116    state shared by the three clients
+    ├── clients.hpp              19    declarations of the three client factories
+    ├── instruments.cpp         162    catalogue loader, paged, budget-aware
+    ├── marketdata/client.cpp   350    public sockets: subscribe, dispatch, write to the sink
+    ├── userstream/stream.hpp   123    private socket: authenticate, subscribe, map to order events
+    ├── exec_client.cpp         334    order entry, unanswered-order tracking
+    ├── rest/builder.cpp        420    builds and signs every REST request
+    ├── rest/api.hpp            434    REST calls: reconciliation pulls, leverage, margin mode
+    └── types/                 1,996   one parser per header above; map.cpp is 582 of them
 ```
+
+The split has a purpose. Everything under `types/` is a pure function from bytes to a struct or from a struct to a
+domain record, with no socket and no clock, so it is tested against captured frames alone. The clients in
+`marketdata/`, `userstream/` and `exec_client.cpp` hold the sockets and call those functions. `state.hpp` is the one
+object they share: the sink, the clock, the signer, the instrument table, the books and the rate budget.
+
+### The factory
+
+`venue.cpp` builds the adapter from a `VenueConfig` and returns a `VenueAdapter`, which is the whole contract with the
+gateway.
+
+```cpp title="libs/exec/include/raikiri/exec/venue.hpp (excerpt)"
+struct VenueAdapter {
+    VenueCaps caps{};
+    std::unique_ptr<DataClient> data;
+    std::unique_ptr<ExecutionClient> execution;
+    std::unique_ptr<InstrumentSource> instruments;
+    // empty when the venue has no server-time method
+    std::optional<VenueClock> clock;
+    // references that were given but did not resolve; gatewayd refuses to start on any
+    std::vector<std::string> credential_errors;
+};
+```
+
+The Bybit factory resolves the credential references into the signer, records any that failed in `credential_errors`,
+names the venue's server-time endpoint so the gateway can measure the clock offset that signed requests need, and
+creates the three clients over the shared state. It also reads the parts of the config an adapter may interpret:
+`testnet`, `book_depth`, `market_data_feed`, the rate budget pointer, the order answer timeout and `pulls_only`, which
+asks for an adapter that opens no sockets because it will only serve the reconciliation poller.
+
+An adapter is single-threaded. The gateway loop is its only caller, and the poller gets a second instance.
 
 ## Steps
 
-1. Capture fixtures from the live venue first, into `tests/venues/<name>/fixtures`, with a README that names each
-   file's endpoint and capture date.
-2. Write the parsers against those bytes. Get tick and lot sizes exactly right; everything downstream is integer
-   counts of them.
-3. Wire the client and run `gatewayd --venue=<name> --duration 20`. Every stream count must be non-zero.
-4. Register the venue in four places: `VenueId` in `libs/domain`, the caps row in `libs/exec`, the factory, and
-   `register_adapter()` in `apps/gatewayd/main.cpp`. Registration is explicit because with static self-registration
-   the linker can drop a venue from a static library without a diagnostic.
-5. Add the venue's rate limits to `config/venues.yaml` at about 90% of its published figures.
-6. For chart history, add a kline reader in `libs/candles/src/venues`.
-7. Order entry is tested on a real account with the smallest size the venue allows, through the production client API
-   path.
+<Steps>
+<Step>
 
-## What reviewers check
+### Capture fixtures first
 
-- Integer prices and sizes: no `double` on any path that carries money.
-- Distinct states for "cannot report", "request failed" and "reported zero".
-- Reconnects with backoff, and resubscribes that respect the venue's limits.
-- No secret in a log line or an error message.
+Create `tests/venues/<name>/fixtures` and save real answers into it: the instrument listing, a book snapshot and a
+delta, a trade, a ticker, an error body, and for order entry the acknowledgement, fill and rejection frames. Write a
+`README.md` beside them that names each file's endpoint and capture date, and says which files are assembled from
+documentation because no order was placed to obtain them. The Bybit fixtures hold 40 files with such a table.
+
+Parsers written against documentation alone fail on the fields the documentation omits.
+
+</Step>
+<Step>
+
+### Write the parsers and the mapping
+
+Start with `catalogue` and `map`: tick size, lot size, minimum notional and contract value for every instrument. A row
+the mapper cannot represent exactly is dropped, not rounded. Then the book. Decide from the venue's protocol how a book
+stays in sync (a sequence chain, a REST seed, or full snapshots on every push) and make a broken chain produce no book
+at all: a consumer cannot tell a stale book from a live one.
+
+Prices and sizes stay integers end to end. There is no `double` on any path that carries money.
+
+</Step>
+<Step>
+
+### Write the data client and run it
+
+Build the public sockets on `net::WsPool`, which spreads subscription keys over connections, paces sends and resends a
+connection's keys when it reopens. Give it the venue's per-connection limits as defaults; `config/venues.yaml` can
+override them later.
+
+</Step>
+<Step>
+
+### Register the venue in four places
+
+Registration is explicit. With static self-registration the linker can drop an adapter from a static library without
+a diagnostic.
+
+| Where | What to add |
+| :-- | :-- |
+| `libs/domain/include/raikiri/domain/identifiers.hpp` | A `VenueId` enumerator, and the venue's lowercase name at the same position in the name table in `libs/domain/src/identifiers.cpp`, which is what `--venue` is matched against. |
+| `libs/exec/src/caps.cpp` | A capability row: `table[static_cast<std::size_t>(VenueId::<Name>)] = {...}`. |
+| `libs/venues/<name>/src/venue.cpp` | The factory and `register_adapter()`, which calls `exec::register_venue(VenueId::<Name>, &make_<name>)`. Declare it in `include/raikiri/venues/<name>/<name>_venue.hpp`. |
+| `apps/gatewayd/main.cpp` | A call to `venues::<name>::register_adapter()` beside the others, plus the header include. |
+
+The build needs three lines as well: `add_subdirectory(libs/venues/<name>)` in the root `CMakeLists.txt`,
+`raikiri::venue_<name>` in the link list of `apps/gatewayd/CMakeLists.txt`, and the venue's tests in
+`tests/CMakeLists.txt`.
+
+`exec::make_venue` checks the config against the capability row before it calls your factory. It refuses an unknown
+venue, a market the row does not serve, a key and secret without a passphrase when the row sets `needs_passphrase`,
+and a row whose `max_client_order_id_len` is below 26, the length of the ULIDs the order manager uses as client order
+ids.
+
+</Step>
+<Step>
+
+### Add the rate limits
+
+Add an entry to `config/venues.yaml` at about 90% of the venue's published figures.
+[Rate limits](/docs/guides/rate-limits) has the procedure.
+
+</Step>
+<Step>
+
+### Add order entry
+
+Order entry adds the signer, the request builder, the private stream and the execution client. Three rules hold in
+every existing adapter and are worth keeping:
+
+- A request the adapter could not send is a certain rejection. A request that was sent and got no answer is not: it may
+  have reached the matching engine, so it is reported as a gap and left for reconciliation.
+- A refusal by the venue for rate tells the rate budget, so the next requests are held locally.
+- An order the builder cannot express, such as a spot market buy sized in quote currency, is refused explicitly with a
+  reason. It is never approximated.
+
+Then implement the reconciliation pulls the venue supports (positions, open orders, fills, balances, funding charges)
+and set the matching fields in the capability row.
+
+</Step>
+<Step>
+
+### Add a candle reader
+
+Chart history is read by `libs/candles`, separately from the gateway. Add `libs/candles/src/venues/<name>.cpp` with a
+class implementing `KlineVenue`: `call()` builds the request for a range of minutes, `per_call()` is how many minutes
+one request returns, `per_minute()` is how many requests a backfill may spend each minute, and `parse()` returns the
+closed one-minute candles oldest first. Declare the constructor in `libs/candles/src/venues/klines.hpp`, return it from
+`kline_venue()` in `common.cpp`, and add the file to `libs/candles/CMakeLists.txt`. Return `nullptr` for a market the
+venue keeps no public history of.
+
+Keep `per_minute()` well under the venue's public limit, because the backfill shares the gateway's address. Bybit's
+reader takes 1,000 minutes a call and spends 120 calls a minute.
+
+</Step>
+<Step>
+
+### Regenerate the venue table
+
+`scripts/venue_table.py` reads `caps.cpp` and prints the venue table; with `--write` it splices the table and the logo
+grid into `README.md` and `docs/README.md` and refreshes the counts quoted there.
+
+```sh
+scripts/venue_table.py            # print the table
+scripts/venue_table.py --write    # update the READMEs
+```
+
+The script stops when something it cannot derive is missing. Add the venue to the `CUSTODY` map in the script (`CEX`
+or `DEX`), and add a mark named `<name>.png` or `<name>.svg` to `frontend/packages/ui/src/assets/exchanges`. Then copy
+the new row into the table on the [venues page](/docs/venues).
+
+</Step>
+</Steps>
+
+## The capability row
+
+`VenueCaps` (`libs/exec/include/raikiri/exec/caps.hpp`) is a compiled, static description of what the adapter does.
+The gateway, the order manager and the venue table all read it, so a field set to `true` is a promise the code must
+keep. Fields default to `false` or empty.
+
+| Field | Type | Meaning |
+| :-- | :-- | :-- |
+| `venue` | `VenueId` | The row's own id. |
+| `markets` | market set | Markets the adapter implements, which may be fewer than the venue lists. `gatewayd` refuses any other `--market`. |
+| `manual_only` | market set | Markets the venue publishes no order API for. An opportunity there is for a person to take by hand. |
+| `ws_order_entry` | bool | Orders go over the venue's WebSocket trade API, and over REST while that socket is down. |
+| `fix_order_entry` | bool | Orders go over a FIX session. No adapter sets it. |
+| `cancel_by_client_order_id` | bool | A cancel can name the client order id, so an order whose venue id never arrived can still be cancelled. |
+| `batch_cancel` | bool | The adapter can cancel several orders in one request. |
+| `amend_order` | bool | The venue modifies an order in place. `false` means callers cancel and replace. |
+| `native_post_only` | bool | The venue enforces maker-only orders itself. |
+| `book_checksum` | bool | The venue pushes book checksums. No row among the nine documented venues sets it. |
+| `position_pull` | market set | Markets whose positions the poller can read. Absent means the adapter cannot ask, not that the position is zero. |
+| `order_pull` | market set | Markets whose open orders can be read. |
+| `fill_pull` | market set | Markets whose trade history can be read. |
+| `balance_pull` | market set | Markets whose balances can be read. |
+| `funding_charge` | market set | Markets where the funding the venue actually charged can be read. Empty means funding PnL is not tracked. |
+| `ticker_stats` | bool | The adapter reads 24-hour turnover. `false` means no volume, not zero volume. |
+| `needs_passphrase` | bool | The venue signs with three credentials. Without the third every order would be refused, so the adapter is not built. |
+| `user_stream` | `ListenKey`, `AuthSubscribe`, `None` | How the private stream is established: a REST-minted key with a keepalive, or a signed login on the socket. |
+| `max_client_order_id_len` | integer | Longest client order id the venue accepts. Must be at least 26. |
+| `headline_order_rate_per_s` | integer | The venue's advertised order rate. Informative; it limits nothing. |
+
+A market set is four booleans: `spot`, `perp`, `future`, `option`. Comment each non-obvious choice in the row, as the
+existing rows do: why spot has no position pull, which endpoint a funding ledger comes from.
+
+The venue table derives "order entry" from this row: an adapter with neither `cancel_by_client_order_id` nor any
+`position_pull` market is shown as market data only.
+
+## Tests
+
+| Location | Holds |
+| :-- | :-- |
+| `tests/venues/<name>/fixtures/` | Captured frames and REST bodies, with a README. |
+| `tests/venues/<name>/*_test.cpp` | Parser, mapping, book, request-builder and client tests against the fixtures. |
+| `tests/wire/malformed/<name>.cpp` | Truncated and corrupted versions of the fixtures, which every parser must refuse without crashing. |
+| `tests/candles/klines_<name>_test.cpp` | The candle reader. |
+
+Bybit has nine test files, about 2,500 lines: `wire_test` (parsers), `map_test` (wire to domain), `book_sync_test`
+(snapshots, deltas, gaps), `ws_test` (frame building), `rest_test` (request building and signing), `trade_test` (the
+trade socket), `margin_test`, `option_test` and `venue_test` (the assembled adapter).
+
+Register each test in `tests/CMakeLists.txt` with `raikiri_add_test`, and pass the fixture directory as a compile
+definition where the test reads files:
+
+```cmake title="tests/CMakeLists.txt (excerpt)"
+raikiri_add_test(bybit_wire_test SRCS venues/bybit/wire_test.cpp LIBS raikiri::venue_bybit)
+target_compile_definitions(bybit_wire_test PRIVATE
+  RAIKIRI_BYBIT_FIXTURES="${PROJECT_SOURCE_DIR}/tests/venues/bybit/fixtures")
+```
+
+The malformed-frame test is assembled by a loop over venue names in the same file: add your venue's name to that list
+and `tests/wire/malformed/<name>.cpp` is compiled in when it exists. `venue_clock_test` links every adapter that names
+a server-time endpoint; add yours to its library list.
+
+## Checks to run
+
+Build and test with the presets the CI uses, then the formatter.
+
+```sh
+cmake --build --preset dev-asan
+ctest --preset dev-asan --parallel 2
+git ls-files '*.hpp' '*.cpp' | xargs clang-format-18 --dry-run --Werror
+```
+
+CI also runs `clang-tidy-18` with warnings as errors on changed files.
+
+## Verify
+
+1. `gatewayd --venue=<name> --duration 20` logs `<n> instruments loaded`, `subscribed to <n> instrument(s)` and
+   `up, segment <path>`, and its `down` line shows non-zero `bbo`, `depth` and `trades` counts.
+2. The same run with `--market=spot`, for each market in the row.
+3. The exit lines show no `REFUSED` endpoint, which would mean the rate entry is too generous.
+4. `scripts/venue_table.py` prints the venue's row with the markets and order entry you expect.
+
+## Caveats
+
+- A capability row can claim more than the code does, and nothing fails at compile time. The gateway only checks
+  `markets`, `needs_passphrase` and the client order id length.
+- Fixtures assembled from documentation prove the parser reads the documented shape, not that the venue sends it.
+  Mark them in the README and replace them with captured frames when you can.
+- Order entry is not ready until it has run against a real account, through the same client API path a strategy uses,
+  with the smallest size the venue allows. A script that talks to the exchange directly does not establish that.
+- Never put a secret in a log line or an error message. Log a key's fingerprint.
+
+## Related
+
+- [Run a gateway](/docs/guides/gateway)
+- [Supported venues](/docs/venues) and the per-venue pages, which show what a finished adapter documents
+- [The order path](/docs/concepts/order-path)

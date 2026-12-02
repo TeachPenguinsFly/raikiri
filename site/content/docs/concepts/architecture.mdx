@@ -1,59 +1,167 @@
 ---
 title: Architecture
-description: The processes raikiri runs, how they talk, and why each venue gets its own process.
+description: The processes raikiri runs, how they exchange data, how each one is threaded and what happens when one stops.
 ---
 
-raikiri runs as several processes on one machine. Gateways connect to exchanges, strategies read the gateways' shared
-memory, and each process writes a journal.
+raikiri is several single-purpose processes on one host. Gateways own the venue connections and publish into shared
+memory, one strategy process reads every gateway and owns order state, and the API servers and storage processes read
+the same memory and the journals. This page covers the process model, threading, liveness and restart behaviour.
 
-<Mermaid chart={`flowchart TB
-    X["exchanges"] -- "WebSocket · REST" --> G["gatewayd · one per venue"]
-    G -- "shared memory" --> K["strategyd · strategies + risk gate"]
-    K -- "order ring" --> G
-    G & K --> J["journals"] --> P[("PostgreSQL")]
-    G -- "trades" --> C["candled"] --> P
-    G & P --> A["admind"]
+<Mermaid chart={`flowchart LR
+    X["venues"] -- "WebSocket, REST" --> G["gatewayd<br/>one per venue and market"]
+    G -- "tables and rings" --> K["strategyd"]
+    K -- "command rings" --> G
+    G -- "tables and rings" --> A["admind"]
+    A -- "intent ring" --> K
     A --> T(["terminal"])
-    A --> D["apid"] --> R(["your programs"])`} />
+    A --> D["apid"] --> R(["client programs"])
+    G -- "trade ring" --> C["candled"] --> P[("PostgreSQL")]
+    G & K -- "journal files" --> S["persisterd"] --> P
+    P --> A`} />
 
-## The processes
+## Processes
 
-| Process | Role |
-| :-- | :-- |
-| `gatewayd` | One per exchange and market, such as Binance perpetuals or Deribit options. Holds the venue's connections, turns its messages into raikiri's records, signs and sends orders. |
-| `strategyd` | Runs strategies on one thread with one book across every gateway it reads. Holds the risk gate. |
-| `admind` | HTTP and WebSocket server for the terminal and your scripts. |
-| `apid` | Client API for programs on other machines, in front of `admind`: API keys, HMAC signing, permissions, idempotency, audit log. |
-| `persisterd` | Copies each process's journal into PostgreSQL in the background. |
-| `candled` | Folds every trade into one-minute candles and fills missed minutes from each venue's public history. |
-| `refd` | Optional: one reference price per asset across venues. |
+`gatewayd` runs once per account, where an account is a venue and a market type: `bybit` is Bybit perpetuals,
+`bybit-spot` its spot market, `deribit-opt` Deribit options. It loads the venue's instrument catalogue, holds the
+market-data and private sockets, converts each message to raikiri's records and writes them to a shared-memory
+segment it creates and owns. With credentials it also sends orders and pulls positions, balances, open orders, funding
+charges and fills from the venue's REST API.
+
+`strategyd` attaches to the gateways named on its command line and runs every strategy, the order store, the risk
+gate and reconciliation. It is the only process that decides whether an order goes out, including orders placed by
+hand: `admind` writes a hand order as an intent into a ring and `strategyd` runs it through the same checks as a
+strategy's order.
+
+`admind` serves the admin API and a WebSocket stream. It reads gateway segments for live data and PostgreSQL for
+history. `apid` sits in front of it for remote clients and adds API keys, request signatures, idempotency and its own
+audit log.
+
+`persisterd` tails one journal directory into PostgreSQL. `candled` reads the gateways' trade rings and keeps
+one-minute candles. `refd` is optional and publishes one reference price per asset across venues into a segment of
+its own.
 
 ## One process per venue
 
-Each venue and market runs in its own `gatewayd`. When a venue drops a socket or bans an IP, only that gateway is
-affected: its heartbeat stops, readers see it as stale, and other gateways keep running. A gateway can be restarted
-or replaced without touching the rest.
+A venue fails on its own schedule: a socket drops, a subscription is refused, an IP address is rate limited for
+minutes. With each account in its own process the failure has a boundary. The gateway's heartbeat stops or its
+records stop advancing, readers mark that one account stale, and every other account carries on. A gateway can be
+restarted, rebuilt or replaced by a newer binary without stopping the rest, and a crash in one venue's parser cannot
+corrupt another venue's book.
+
+The cost is memory and process count. Every gateway maps a 64 MiB segment and holds its own sockets and TLS state, so
+the full venue set is several dozen processes.
 
 ## Life of a quote
 
-1. The venue sends a WebSocket frame. `gatewayd` parses it in place with simdjson.
-2. Prices and sizes become fixed-point ticks and lots. A value that is not a multiple of the instrument's tick or lot
-   is refused, since it means the venue changed its format.
-3. The gateway writes the quote into its seqlock table in shared memory, stamped with the venue's clock and the local
-   receive time.
-4. `strategyd` reads the newest value in place and calls `on_bbo` on each strategy that subscribed.
-5. `admind` reads the same table and streams it to the terminal.
+1. The venue sends a WebSocket frame. The adapter parses it in place with simdjson.
+2. Price and size strings are converted to counts of the instrument's tick and lot. A value that is not an exact
+   multiple is refused. For a delta-built book this invalidates the book until the next snapshot.
+3. The adapter hands a `Bbo` to the gateway's sink with two timestamps: `ts_event`, the venue's clock, and `ts_init`,
+   the local wall clock at receipt.
+4. The sink writes the record into the BBO table at the instrument's index. The write is a seqlock update: bump a
+   version, copy the record, bump it again.
+5. `strategyd`, on its next pass, sees the cell's version changed, copies the record out and calls `on_bbo` on the
+   strategies. `admind` reads the same cell for the stream.
 
-Reading a quote takes under a nanosecond; see [Benchmarks](/docs/performance/benchmarks).
+No lock is taken anywhere on this path. The mechanics of the tables and
+rings are in [Shared memory](/docs/concepts/shared-memory), and measured timings in
+[Benchmarks](/docs/performance/benchmarks).
 
 ## Threading
 
-Each gateway runs its venue I/O on its own event loop. `strategyd` runs strategies on one thread, so a strategy never
-needs a lock. A reader with nothing to do sleeps until a gateway writes again. Pinning threads to
-cores is supported by the benchmarks on Linux; the daemons do not pin yet.
+### gatewayd
+
+The main thread runs one loop that does everything on the order and market-data path, in this order: drain the cancel
+ring, drain the create ring, poll the market-data client, poll the execution client, stamp the heartbeat. Cancels
+drain first so that a cancel is never queued behind a burst of new orders. The adapter and the sink that writes
+shared memory are single-threaded by design and are only touched from this loop.
+
+After 64 passes without a command the loop stops spinning. A gateway with order entry sleeps 1 ms per pass; a
+market-data-only gateway waits in the socket reactor for up to 5 ms. Every 50 ms the loop flushes the journal to disk
+and every 5 seconds it writes a statistics file.
+
+Up to three more threads run beside it. The account poller exists only with credentials; it has an adapter of its own
+and pulls positions, balances, open orders, funding charges and trade history every 30 seconds, and answers leverage
+and fee requests from the desk between pulls. A terms reader serves fee and margin-tier reads where no poller runs. A
+clock prober measures the offset between the venue's clock and the local one.
+
+### strategyd
+
+`strategyd` runs strategies, the order store and the risk gate on one thread, so a strategy never needs a lock and
+callbacks never overlap. One pass of its loop drains hand-order intents, then execution events, pulled fills and
+funding charges from every gateway, then trades, then scans the BBO and funding tables for cells whose version
+changed, then fires timers and checks each gateway's heartbeat. A pass that did no order work sleeps 500
+microseconds, which bounds how late a quote reaches a strategy when nothing else is happening.
+
+The audit log has a writer thread of its own, fed through a preallocated queue, so the trading thread never waits on
+a file.
+
+Neither daemon pins its threads to cores in 0.1.0. The pinning call exists in `libs/common` and is used by the
+benchmarks.
+
+## Heartbeats and staleness
+
+A gateway writes the monotonic clock into its segment header on every loop pass. A reader treats the owner as alive
+when two things hold: the process id recorded in the header still exists, and the heartbeat is at most 200 ms old.
+The clock is monotonic, so wall-clock adjustments do not produce false alarms.
+
+`strategyd` waits up to 10 seconds at start for each gateway's first heartbeat and exits if one never arrives. While
+running it checks every gateway on every pass and distinguishes two cases. A stale heartbeat with the process still
+present is a stall, typically a long pause on a busy machine: the gateway is marked degraded, no new orders go to it,
+and it clears by itself when the next reconciliation with the venue agrees. A missing process is a loss: the gateway
+is halted. Cancels are sent in every state. When every attached gateway is halted, `strategyd` stops.
+
+Liveness of the process says nothing about freshness of a record. A gateway can be alive while one instrument's feed
+is silent, so staleness checks on prices use the record's `ts_init`. See
+[Market data](/docs/concepts/market-data).
+
+`admind` applies the same liveness rule and reports it as `alive` in `GET /v1/health` and `GET /v1/accounts`.
 
 ## Crash and restart
 
-Any process can be killed and restarted. A gateway rebuilds its state from the venue on start. `strategyd` restores
-open orders from its journal and waits for the venue to confirm them before it trades. Shared-memory segments carry a
-layout version; processes built with different layouts refuse to attach.
+A gateway that exits normally removes its segment file. One that is killed leaves the file behind. On the next start
+the gateway finds the file, sees that the recorded owner process is gone, deletes it and creates a fresh one. If the
+recorded owner is still running, the new process exits instead: two gateways never write one segment. Every start
+stamps a new generation number into the header, and cursors, instrument indexes and books from an earlier generation
+are invalid. A restarted gateway reloads the catalogue and resubscribes.
+
+A journal directory is guarded by a file lock that the kernel releases when its holder dies. On start the writer
+recovers the newest segment and continues the sequence.
+
+`strategyd` rebuilds its state from its journal: open orders, executions already booked, the last order id used by
+each strategy, and positions. Any gateway on which it holds a position or an open order starts degraded and accepts
+no new orders until the venue's reported positions agree with the restored book. The details, including
+`--restore-wait`, are in [Life of an order](/docs/concepts/order-path).
+
+`admind` recognises a restarted gateway by the segment file's identity and generation and attaches to the new one.
+
+## Layout versions
+
+Three version numbers guard the boundaries between processes built at different times.
+
+The segment header carries a magic number and a layout version, 16 in release 0.1.0, plus a hash over the channel
+directory. A reader built for another version, or one that computes a different hash, refuses to attach. Each channel
+is also opened by name with the size of the type the reader was compiled with, and a size mismatch is refused.
+
+Journal files carry their own magic number and a file format version, 1.
+
+Journal records follow SBE rules under a schema version, 8 in release 0.1.0. Fields are only appended, each new field
+records the version it arrived in, and every frame stores the schema version it was written with, so a reader can
+tell a short old record from a current one.
+
+Until 1.0 a minor release may change any of these, and its release notes say so. After such a change, stop every
+process, replace all binaries together and start again.
+
+## Limits
+
+- Everything that shares memory runs on one host. There is no replication and no failover.
+- One `strategyd` owns the command rings of a gateway. A second process trying to produce on the same ring is refused
+  by a lease on the segment.
+- A segment holds at most 4,096 instruments and lists at most 32 named readers. Reading does not require a listing.
+
+## Related
+
+- [Shared memory](/docs/concepts/shared-memory)
+- [Life of an order](/docs/concepts/order-path)
+- [Journals and storage](/docs/concepts/journals)
+- [Running a gateway](/docs/guides/gateway)

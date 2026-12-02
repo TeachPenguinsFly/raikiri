@@ -1,40 +1,239 @@
 ---
 title: Life of an order
-description: What happens between a strategy asking for an order and the venue's fill.
+description: How an order travels from a strategy through the risk gate and the command ring to the venue, and how its state is tracked, reconciled and restored.
 ---
+
+An order in raikiri is created by `strategyd`, sent by a gateway and tracked by `strategyd` again from the events the
+gateway reports. This page follows one order through that loop, lists its states and identifiers, and describes the
+checks that catch what the event stream misses: duplicate protection, reconciliation against the venue and recovery
+after a restart.
 
 <Mermaid chart={`sequenceDiagram
     participant S as strategy
-    participant R as risk gate
+    participant K as strategyd
     participant G as gatewayd
     participant V as venue
-    S->>R: submit(order)
-    R-->>S: refused (limit) or accepted
-    R->>G: command ring
-    G->>V: signed order (WebSocket or REST)
+    S->>K: submit(NewOrder)
+    K->>K: duplicate guard, risk gate, order store
+    K->>K: journal the command
+    K->>G: cmd_create ring
+    K-->>S: ClientOrderId, or a RejectReason
+    G->>V: signed order
     V-->>G: ack, fills (private stream)
-    G-->>S: execution ring → on_order_event
-    G->>V: periodic position pull`} />
+    G->>K: exec_events ring
+    K-->>S: on_order_event
+    G->>V: account pull, every 30 s
+    G->>K: positions and open orders tables`} />
 
-1. A strategy calls `ctx.submit(...)` with an instrument, side, price, quantity and flags such as post-only.
-2. The risk gate checks notional, price band and open-order limits for that strategy. It refuses every new order until
-   a person has declared the desk's capital. Cancels always pass.
-3. The order goes down the gateway's command ring.
-4. The gateway signs it and sends it over the venue's trade socket where one exists, or REST otherwise.
-5. Acknowledgements and fills come back over the venue's private stream and the execution ring. The strategy sees them
-   in `on_order_event`.
-6. Periodic pulls compare positions and open orders with what the venue reports.
+## Submitting
 
-## Large orders
+A strategy calls `submit` with a `NewOrder`: instrument, side, type (limit or market), time in force (GTC, IOC or
+FOK), flags (post-only, reduce-only), price in ticks and quantity in lots. The call returns either a
+`ClientOrderId` or one of four reasons, and it returns before anything reaches the network.
 
-Orders bigger than one book can take go through the router in `libs/joe`. It splits the quantity across venues by price
-after each venue's taker fee, sends each part as a whole number of lots that clears the venue's minimum, and limits
-each part to the deepest price it was planned for, so a moving book cannot drag it further. TWAP and VWAP slice an order
-over time.
+`strategyd` then does the following in order. A refusal at any step ends there, and every refusal is written to the
+audit log.
 
-![One order split across four venues](./routing.svg)
+1. It mints the identifiers and finds the gateway for the instrument's venue and market. No attached gateway is
+   `VenueDown`.
+2. The duplicate guard looks for an order of the same shape sent recently. A match is `Duplicate`.
+3. It builds the order's exposure picture: the book's position and working orders on the instrument, the current
+   quote, and whether the gateway or the instrument is under a reconciliation halt.
+4. The risk gate checks the order against that picture. A refusal is `Risk`. The limits, and the rule that nothing is
+   approved until capital is declared, are covered in [Risk limits](/docs/concepts/risk).
+5. The order store records the order. A full store is `Capacity`, which means a strategy is leaking orders.
+6. The command is appended to `strategyd`'s journal.
+7. The command is pushed onto the gateway's `cmd_create` ring. If the ring is full, the order is marked denied, the
+   denial is journaled so a restart does not bring the order back, and the strategy gets `VenueDown`.
+8. The order moves to `Submitted`.
 
-## Three kinds of "no"
+The journal append comes before the ring push, so there is never an order at a gateway that the journal has not
+heard of.
 
-"The venue cannot report", "the request failed" and "the venue reported zero" are three different states in raikiri.
-A failed position read is never mistaken for a flat position.
+Orders placed by hand in the terminal or through the client API take the same path. `admind` cannot send to a venue.
+It writes the request to the gateway segment's `order_intents` ring, and `strategyd` drains intents at the top of
+every loop pass and runs each through the steps above. An intent may only use a manual or a client book.
+
+Orders that should be split across venues or over time are parent orders, handled by the router. See
+[Routing](/docs/concepts/routing).
+
+## Identifiers
+
+An order has up to four identifiers, and events are matched on whichever of them they carry.
+
+| Identifier | Minted by | Form | Purpose |
+| :-- | :-- | :-- | :-- |
+| `ClientOrderId` | `strategyd` | 64 bits: strategy id in the top 16, a sequence in the low 48 | raikiri's handle, the key in the journal and in PostgreSQL |
+| `ExchangeClientOrderId` | `strategyd` | a 26-character ULID | sent to the venue in its client-order-id field |
+| `ExchangeOrderId` | venue | text, up to 40 characters | the venue's handle, the target of a cancel or amend |
+| `ExecId` | venue | text, up to 40 characters | identifies one fill |
+
+The strategy id in a `ClientOrderId` is the book the order belongs to. Id 1 is the shared manual book and a strategy
+defaults to id 2. Sequences start at 1 and a raw value of zero means "no order". Bit 47 of the sequence marks a child
+order placed by an executor, such as the router, on behalf of another book.
+
+After a restart the sequence resumes past the highest value found in the journal, since PostgreSQL keys orders on the
+id and a reused id would overwrite an old order.
+
+A fill without a venue execution id gets one derived from the order and the quantity left, prefixed with `~`, so that
+the same fill reported twice still maps to one id.
+
+## At the gateway
+
+The gateway's loop drains the cancel ring before the create ring on every pass, then hands each command to the
+adapter's execution client, which signs it and sends it over the venue's order WebSocket where the adapter has one,
+or REST otherwise. A gateway running without credentials answers every command with a rejection whose reason is
+"venue is running market-data only". It rejects, not drops, so that the order reaches a terminal state.
+
+Acknowledgements, rejections and fills arrive on the venue's private stream or as REST responses. The adapter maps
+each to an `OrderEvent`, and the gateway publishes it on the `exec_events` ring and appends it to its own journal. A
+REST error is turned into a `Rejected` event, so a failed request is never silent.
+
+## States and events
+
+`OrderStatus` has twelve values, five of them terminal.
+
+| Status | Meaning |
+| :-- | :-- |
+| `Initialized` | Exists locally, nothing sent. |
+| `Denied` | Refused before the wire. Terminal. |
+| `Submitted` | Handed to the gateway. |
+| `Accepted` | Acknowledged by the venue. |
+| `Rejected` | Refused by the venue, or a REST error. Terminal. |
+| `Triggered` | A conditional order became active. |
+| `PendingUpdate` | An amend is in flight. |
+| `PendingCancel` | A cancel is in flight. |
+| `PartiallyFilled` | Some quantity filled. |
+| `Canceled`, `Expired`, `Filled` | Terminal. |
+
+Sixteen event types move an order between them: `Initialized`, `Denied`, `Submitted`, `Accepted`, `Rejected`,
+`Triggered`, `PendingUpdate`, `Updated`, `ModifyRejected`, `PendingCancel`, `Canceled`, `CancelRejected`, `Expired`,
+`Filled`, and two that reconciliation produces, `ReconGap` and `ReconClosed`. A `Filled` event is a partial or a full
+fill; the `leaves_qty` it carries decides which.
+
+One function, `transition()` in `libs/domain`, is the only code that decides what an event does to a status. Venues
+race their own messages: a fill can arrive before the acknowledgement, a cancel confirmation after the final fill. An
+event that arrives late or twice and has nothing left to change is absorbed, not treated as an error, and the ids
+and prices it carries are still recorded.
+
+Each `OrderEvent` carries the order's identifiers, side, type, flags, price and quantity (the fill's, for a fill),
+the quantity left, fee and fee currency, whether the fill was maker or taker, the venue's reject class and code on a
+rejection, and the two timestamps. The strategy receives it in `on_order_event`.
+
+## Duplicate protection
+
+Three separate mechanisms stop one decision from becoming two orders or one fill from being booked twice.
+
+The repeat guard catches a resend of the same order. Two orders have the same shape when book, instrument, side,
+price and quantity are equal. If an order of that shape was sent within the book's duplicate window and has not been
+withdrawn, the new one is refused as `Duplicate` and the earlier order stands. An order counts as withdrawn once it
+was cancelled or can no longer execute. A filled order is not withdrawn, because a double click after an instant fill
+is exactly the case the guard exists for. A slicing algorithm that repeats identical orders on purpose gives each a
+distinct `repeat_key`. The window is a per-book risk setting, and zero turns the guard off.
+
+The order store refuses a second order with a `ClientOrderId` it already holds.
+
+Fills are deduplicated by execution id. The same fill can arrive on the private stream and again from the trade
+history pull; the second is recognised and goes no further. Execution ids are remembered for seven days. An order
+that has closed is kept for 15 minutes so that a fill that raced the close still finds its owner.
+
+Client API calls have their own idempotency keys at `apid`; see [Client API](/docs/reference/client-api).
+
+## Cancel and amend
+
+`cancel(id)` writes a cancel command to the journal, pushes it onto the `cmd_cancel` ring and moves the order to
+`PendingCancel`. The venue answers with `Canceled`, or with `CancelRejected`, in which case the order returns to the
+state it was in. Cancelling an order that is already `PendingCancel` is a no-op for three seconds; after that an
+unanswered cancel may have been lost, and it is sent again. `cancel` returns false when the command could not be
+queued.
+
+Cancels have a ring of their own and are drained first, and the risk gate never blocks them. A gateway that is
+degraded or halted for new orders still accepts cancels.
+
+`amend(id, price)` changes the price at the order's own size. It is answered by `Updated` or `ModifyRejected`. An
+amend to the price the order already has, or already has pending, is a no-op, as is an amend of an order being
+cancelled. A venue without a native amend refuses it.
+
+## Reconciliation
+
+The event stream can lose things: a private socket reconnects, a ring overruns, a venue omits a message. So the
+gateway also asks the venue directly, and `strategyd` compares.
+
+About every 30 seconds the gateway's account poller pulls positions, balances, open orders, funding charges and
+recent fills, and publishes them in the segment. Every 5 seconds per gateway, `strategyd` reads what is there and
+runs two comparisons. It ignores any snapshot older than 90 seconds.
+
+### Open orders
+
+An order that `strategyd` holds open on the account, that is absent from a complete pull of the venue's open orders,
+and that was sent more than 10 seconds before the pull, no longer exists at the venue. It is closed locally with a
+`ReconClosed` event and its strategy is told. The grace period exists because a pull can overtake an order still on
+its way.
+
+### Positions
+
+For every instrument in the catalogue, `strategyd` sums its books' net position and compares it with the venue's.
+The comparison is made as of the venue's timestamp on the snapshot: fills booked locally after that instant are
+rewound out first, so a fill in flight does not look like a disagreement. The result is one of three verdicts.
+
+| Verdict | Meaning |
+| :-- | :-- |
+| Agree | The venue answered and the quantities match. |
+| Unknown | The venue has not answered recently enough to say. |
+| Break | The venue answered and the quantities differ. |
+
+A single break changes nothing yet. A break is confirmed when it is seen again at a second, different venue
+snapshot. A confirmed break halts the gateway for new orders. Each change of verdict to unknown or break is written
+to the journal with the local and venue quantities, copied to PostgreSQL, and served by `GET /v1/recon-breaks`, which
+filters by `account` and `since`.
+
+### The gate per gateway
+
+Each gateway has a state in `strategyd` that decides whether new orders may go to it.
+
+| State | New orders | Leaves the state when |
+| :-- | :-- | :-- |
+| Running | yes | |
+| Degraded | no | a reconciliation agrees |
+| Halted | no | a reconciliation agrees and then an operator resumes it |
+
+A dropped record on the execution ring, a stalled heartbeat and a restore from the journal each degrade a gateway. A
+confirmed break and a gateway process that has gone each halt it. Cancels are allowed in every state. The operator
+actions are under `/v1/risk` in the [Admin API](/docs/reference/admin-api).
+
+## Restart
+
+`strategyd` rebuilds order state from its journal. On start it replays it through the same code that handles live events and
+ends up with the open orders, the executions already booked, the last order sequence per strategy and the positions.
+
+Open orders on an instrument for which no gateway is attached are closed locally, since nothing could answer for
+them. If the journal held any commands, the cursors on each gateway's execution and fill rings are moved back by up
+to half the ring to pick up what the venue reported while `strategyd` was down; fills already booked are refused by
+their execution id.
+
+Every gateway on which the restored book holds a position or an open order then starts degraded. No new order goes
+to it until the venue's reported positions agree with the journal's. Three outcomes are possible:
+
+- The venue reports and agrees. The gateway returns to running, usually within one account pull.
+- The venue reports and disagrees twice. The gateway is halted until an operator resolves it.
+- The venue never reports a position at all, because the market has no such endpoint or the gateway has no
+  credentials. After `--restore-wait` seconds (120 by default) `strategyd` logs that it is trading on the journal's
+  book and lets the gateway run.
+
+## Caveats
+
+- Not every venue's order path has run against a real account. Place and cancel one small order by hand before
+  trusting a venue.
+- A gateway restart is a new segment. `strategyd` marks the old one halted when its owner disappears and stops when
+  every gateway is halted.
+- In release 0.1.0 `strategyd` syncs its journal to disk only on shutdown. A command survives a crash of the process,
+  because the journal is a shared file mapping, but a power loss can take the last records with it.
+- Amend carries a new price only.
+
+## Related
+
+- [Risk limits](/docs/concepts/risk)
+- [Routing](/docs/concepts/routing)
+- [Shared memory](/docs/concepts/shared-memory): the rings this page refers to.
+- [Journals and storage](/docs/concepts/journals)
+- [Write a strategy](/docs/guides/strategy)

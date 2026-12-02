@@ -1,0 +1,123 @@
+---
+title: OKX
+description: The OKX adapter, covering spot, perpetual swaps and options over the v5 API.
+---
+
+The OKX adapter serves spot, perpetual swaps and options from the v5 API. Market data arrives on the public WebSocket,
+orders leave on the private WebSocket with REST as the fallback, and order updates come back on the same private
+socket after a signed login.
+
+## Start a gateway
+
+```sh
+gatewayd --venue=okx --market=perp \
+         --api-key=env:OKX_KEY --api-secret=env:OKX_SECRET --passphrase=env:OKX_PASSPHRASE
+gatewayd --venue=okx --market=spot
+gatewayd --venue=okx --market=option --feed=BTC-USD,ETH-USD
+```
+
+`--market` accepts `perp`, `spot` and `option`. `--feed` is read as a comma-separated list of option families to load,
+such as `BTC-USD,ETH-USD_UM`; empty loads every family. OKX lists options by underlying, so the loader first reads
+`/api/v5/public/underlying` and then the instruments of each family.
+
+## Markets and symbols
+
+Symbols are OKX instrument ids, such as `BTC-USDT-SWAP` for a perpetual. Swaps and options are sized in contracts. The adapter reads `ctVal` and `ctMult` from the instrument row and stores their product as the instrument's
+contract value, which later converts contract counts into base quantity and turnover. Spot rows have neither field and
+get a contract value of 1.
+
+An option gateway can list more contracts than the gateway's shared-memory tables hold. The loader then keeps the
+nearest expiries and cuts the furthest first.
+
+## Market data
+
+REST is `www.okx.com`. Sockets are `ws.okx.com` on port 8443, paths `/ws/v5/public` and `/ws/v5/private`.
+
+| Channel | OKX channel | Notes |
+| :-- | :-- | :-- |
+| `bbo` | `bbo-tbt` | Tick-by-tick top of book. |
+| `trades` | `trades` | Options: `option-trades`, per family. |
+| `depth` | `books` | |
+| `funding` | `funding-rate` and `mark-price` | On swaps. Spot pays no funding: OKX refuses `funding-rate` there with code 60018. |
+| (always) | `tickers` | Opened beside funding for the 24-hour volume. A spot gateway without funding reads it over REST. |
+
+Options add `opt-summary` for greeks per family and `index-tickers` per underlying; `mark-price` is the only extra
+channel opened per option.
+
+Book frames chain on `seqId`: a snapshot carries `prevSeqId` of -1 and each update must point at the previous frame. A
+broken chain drops the book until the next snapshot, which the adapter forces by unsubscribing and resubscribing that
+instrument's `books` channel on its socket. OKX's book checksum is not verified.
+
+The socket is the source of mark prices, and one bulk REST call to `/api/v5/public/mark-price` checks it on every
+socket open and periodically afterwards. Open interest is polled over REST. OKX drops a connection with no application
+message for 30 s and does not count control frames, so the adapter pings every socket itself.
+
+## Order entry
+
+Orders are sent on the private socket while it is logged in, and over REST otherwise: `/api/v5/trade/order`,
+`/api/v5/trade/amend-order`, `/api/v5/trade/cancel-order` and `/api/v5/trade/cancel-batch-orders`.
+
+OKX has no time-in-force field. Post-only, IOC and FOK are order types, so the adapter maps the command's type, time in
+force and flags to a single `ordType`:
+
+| Command | `ordType` |
+| :-- | :-- |
+| Market | `market`. A market order is already immediate, and OKX has no post-only market order. |
+| Limit, good till cancelled | `limit` |
+| Limit with the post-only flag | `post_only` |
+| Limit, IOC | `ioc` |
+| Limit, FOK | `fok` |
+
+OKX takes the margin mode per order as `tdMode`. The adapter sends cross unless another mode was chosen for the
+instrument through the admin API, and remembers the choice per instrument. Leverage is set through
+`/api/v5/account/set-leverage` and read from `/api/v5/account/leverage-info`. `posSide` is omitted, which assumes the
+account is in net position mode; in long/short mode OKX answers 51000. Reduce-only is sent on swaps and is not
+available on spot.
+
+A refused order answers with envelope code 1 and the reason in the row's `sCode`. A batch answers for several orders at
+once, and the adapter picks the row carrying each order's id. Client order ids are at most 32 alphanumeric characters.
+
+## Private stream and reconciliation
+
+The private stream is `AuthSubscribe`. The adapter logs in first and subscribes only after OKX confirms; a subscribe
+sent earlier is refused with 60011. It subscribes to the `orders` channel for each instrument type it serves (spot,
+swap, option). The dedicated `fills` channel needs fee tier VIP4, and `orders` carries fills too, so it is not used.
+When one frame reports a fill and a cancel, the fill is emitted first.
+
+The poller reads pending orders and fills on all three markets, positions on swaps and options, the trading-account
+balance (one call covers spot and swaps, which draw on the same account) and `/api/v5/account/bills` for funding and
+fees. The bills endpoint reaches seven days back; funding rows are type 8 and fee rows type 2, and spot carries fees
+only.
+
+## Authentication
+
+OKX signs with three credentials: `--api-key`, `--api-secret` and `--passphrase`. With a key and secret but no
+passphrase the adapter is not built, because OKX would answer every signed request with 50104.
+
+## Rate limits
+
+OKX limits per endpoint group over two-second windows, and the `okx` entry mirrors that.
+
+| Limit | Figure | Covers |
+| :-- | :-- | :-- |
+| `market` | 18 per 2 s | `/api/v5/public/` and `/api/v5/market/` |
+| `mark_price` | 9 per 2 s | the bulk mark-price check |
+| `orders` | 54 per 2 s, 10 reserved for orders | `/api/v5/trade/` |
+| `account` | 9 per 2 s | positions and balance |
+| `bills` | 4 per second | the bills ledger |
+| `leverage` | 18 per 2 s | set-leverage and leverage-info |
+| `trade_fee` | 4 per 2 s | the fee-rate read |
+| Sockets | 1,024 subscriptions on each of up to 6 sockets | 8 sockets on the option gateway |
+| Subscribe pace | one frame per 350 ms per socket, 64 subscriptions a frame | 3 connects a second |
+
+## Testnet
+
+`--testnet` selects OKX demo trading. The REST host stays `www.okx.com` and signed requests carry the
+`x-simulated-trading` header, which public reads ignore. The sockets move to `wspap.okx.com`.
+
+## Known limits
+
+- The account must be in net position mode.
+- Book checksums are not verified; the `seqId` chain is the integrity check.
+- Positions are not pulled on spot: a spot holding is a balance, not a position.
+- Candle history comes from `/api/v5/market/history-candles`, 100 minutes a call.

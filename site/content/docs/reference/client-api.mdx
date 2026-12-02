@@ -1,0 +1,649 @@
+---
+title: Client API
+description: The signed HTTP and WebSocket API that apid serves to programs on other machines.
+---
+
+The client API is what a program on another machine calls to trade through a deployment. `apid` serves it. `apid`
+sits in front of `admind`, which stays on loopback, and adds API keys, request signing, scopes, rate limits,
+idempotency and an audit log. This page covers the key file, signing, every guard in the order it runs, the error
+codes, every route and the stream. The contract is
+[`schema/client-api.yaml`](https://github.com/TeachPenguinsFly/raikiri/blob/master/schema/client-api.yaml). For a
+walk-through, see [Trade from another machine](/docs/guides/client-api).
+
+<Mermaid chart={`
+flowchart LR
+  C[client program] -- signed HTTP, WebSocket --> A[apid :8900]
+  A -- loopback HTTP :8787 --> D[admind]
+  A -- loopback WebSocket :8788 --> D
+  D -- command ring --> G[gatewayd]
+  D -- forwards parent orders --> S[strategyd]
+`} />
+
+## Base URL and transport
+
+`apid` listens on `--address` and `--port`, by default `127.0.0.1:8900`. Every path starts with `/api/v1`. HTTP and
+the WebSocket share the one port.
+
+`apid` speaks plain HTTP and has no TLS of its own. It refuses to bind any address other than `127.0.0.1` or `::1`
+unless you pass `--plaintext-ok`, and exits with status 2 and the message
+`apid: <address> is not loopback and apid has no tls; use a terminator, or --plaintext-ok`. Put a TLS terminator in
+front of it and tell `apid` which peers are that terminator with `--trust-proxy` (see
+[Client address](#client-address-and---trust-proxy)).
+
+Request limits: a body of at most 64 KiB and headers of at most 16 KiB (a larger one is refused with `too-large`), and
+a request that takes longer than 30 seconds to arrive is dropped. Every response carries `X-Request-Id` and
+`Cache-Control: no-store`.
+
+## The key file
+
+`apid --keys <file>` reads a JSON file that names each key's scope and where its secret lives. The secret itself is
+never in the file.
+
+```json title="config/client-keys.example.json"
+{
+  "keys": [
+    {
+      "id": "acme-1",
+      "client_id": "acme",
+      "secret": "file:/etc/raikiri/client-secrets/acme-1",
+      "permissions": ["read", "trade", "algo"],
+      "accounts": ["*"],
+      "symbols": ["BTC/*", "ETH/USDT"],
+      "rate": { "requests_per_second": 20, "burst": 40, "mutations_per_second": 5, "mutation_burst": 10 },
+      "ip_allowlist": ["203.0.113.4", "198.51.100.0/24"],
+      "max_streams": 4
+    },
+    {
+      "id": "acme-read",
+      "client_id": "acme",
+      "secret": "env:RAIKIRI_ACME_READ_SECRET",
+      "permissions": ["read"],
+      "accounts": ["binance", "okx"],
+      "symbols": ["*"]
+    }
+  ],
+  "extensions": []
+}
+```
+
+| Field | Type | Default | Meaning |
+| :-- | :-- | :-- | :-- |
+| `id` | string | required | the key id, sent as `X-Raikiri-Key`; must be unique in the file |
+| `client_id` | string | required | who the key acts for. Several keys may share one. It becomes the book name `client:<client_id>`, so it must be a valid book label |
+| `secret` | string | required | an `env:`, `file:` or `exec:` [reference](/docs/reference/configuration#secret-references); the resolved value must be at least 32 bytes |
+| `permissions` | array | none | any of `read`, `trade`, `algo` |
+| `accounts` | array | required | account names, or `"*"` for all; an empty list is refused |
+| `symbols` | array | required | local symbols such as `ETH/USDT`, a trailing `*` as a prefix (`BTC/*`), or `"*"` for all; an empty list is refused |
+| `rate.requests_per_second` | integer | 20 | refill rate of the request bucket |
+| `rate.burst` | integer | 40 | size of the request bucket |
+| `rate.mutations_per_second` | integer | 5 | refill rate of the mutation bucket |
+| `rate.mutation_burst` | integer | 10 | size of the mutation bucket |
+| `ip_allowlist` | array | empty | addresses or CIDR ranges, IPv4 or IPv6; empty lets any address in |
+| `max_streams` | integer | 4 | WebSocket connections the key may hold at once |
+| `disabled` | boolean | false | `true` leaves the key out without deleting the entry |
+
+### Create a secret
+
+```sh
+apid --new-secret
+```
+
+This prints 32 random bytes as 64 lowercase hex characters and exits. Store the line where the key's `secret` reference
+points and give the same text to the client. Both sides use the text as the HMAC key as it is, not the bytes it
+encodes.
+
+### Loading and reloading
+
+Loading is all or nothing. If any key fails to load, `apid` at start exits with status 2 and logs the reason, which
+names the key and never a secret: for example `key acme-1: the secret is shorter than 32 bytes`,
+`key acme-1: the secret did not resolve: secret not found`, `key acme-1: unknown permission admin` or
+`key acme-1: listed twice`.
+
+`SIGHUP` reloads the file. On success `apid` logs `apid: reloaded <n> keys`. On failure it logs
+`apid: keeping the keys in force; <reason>` and the previous keys stay. A key removed or disabled by a reload is
+revoked: its open streams receive a `problem` frame with code `key-revoked` and are closed at their next heartbeat.
+
+### Extensions
+
+`extensions` lists loopback services that `/api/v1/x/<name>/...` may reach.
+
+| Field | Type | Default | Meaning |
+| :-- | :-- | :-- | :-- |
+| `name` | string | required | the path segment after `/x/` |
+| `port` | integer | required | the loopback port |
+| `routes` | array of strings | required | each `"METHOD /path"`; only listed routes are reachable |
+| `permission` | string | `trade` | the permission a key needs |
+| `client_field` | string | `client` | the field of the service's records that carries the client |
+| `required_accounts`, `required_symbols` | arrays | empty | what a key's scope must cover to use the extension |
+
+## Signing
+
+Every call except `GET /api/v1/time` and `GET /api/v1/health` carries three headers:
+
+```txt
+X-Raikiri-Key: <key id>
+X-Raikiri-Timestamp: <unix milliseconds>
+X-Raikiri-Signature: <lowercase hex hmac-sha256>
+```
+
+The signature is HMAC-SHA256, keyed with the secret, over five fields joined by a newline character. The path and query
+are exactly the bytes sent on the request line, after any percent-encoding, and the query has no leading `?`. An empty
+query or body is an empty field, so the newline before it stays.
+
+```txt
+<timestamp> \n <METHOD> \n <path> \n <query> \n <body>
+```
+
+Each field has its own line so that two different requests cannot produce the same signed bytes.
+
+### Worked example
+
+Place a limit order with key `acme-1` at timestamp `1793000000000`. The body is the exact bytes that go on the wire:
+
+```json
+{"instrument_id":"1001","side":"buy","order_type":"limit","qty":"0.001","price":"60000"}
+```
+
+The canonical string is five lines, with an empty fourth line because there is no query:
+
+```txt
+1793000000000
+POST
+/api/v1/orders
+
+{"instrument_id":"1001","side":"buy","order_type":"limit","qty":"0.001","price":"60000"}
+```
+
+There is no newline after the body. Compute the signature and send the request:
+
+```sh
+ts=$(($(date +%s) * 1000))
+body='{"instrument_id":"1001","side":"buy","order_type":"limit","qty":"0.001","price":"60000"}'
+sig=$(printf '%s\nPOST\n/api/v1/orders\n\n%s' "$ts" "$body" \
+  | openssl dgst -sha256 -hmac "$RAIKIRI_API_SECRET" -hex | sed 's/^.* //')
+
+curl -X POST "$RAIKIRI_API_URL/api/v1/orders" \
+  -H "X-Raikiri-Key: $RAIKIRI_API_KEY" \
+  -H "X-Raikiri-Timestamp: $ts" \
+  -H "X-Raikiri-Signature: $sig" \
+  -H "Idempotency-Key: $(uuidgen)" \
+  -H 'Content-Type: application/json' \
+  -d "$body"
+```
+
+A signed read has an empty body, so the string ends with the newline after the query:
+
+```sh
+ts=$(($(date +%s) * 1000))
+sig=$(printf '%s\nGET\n/api/v1/orders\nopen=true\n' "$ts" \
+  | openssl dgst -sha256 -hmac "$RAIKIRI_API_SECRET" -hex | sed 's/^.* //')
+curl "$RAIKIRI_API_URL/api/v1/orders?open=true" \
+  -H "X-Raikiri-Key: $RAIKIRI_API_KEY" -H "X-Raikiri-Timestamp: $ts" -H "X-Raikiri-Signature: $sig"
+```
+
+The SDKs expose the same function: `raikiri.sign(secret, timestamp_ms, method, path, query, body)` in Python and
+`raikiri::sdk::sign_request(...)` in C++.
+
+### What the server checks, in order
+
+The order is fixed so that a refusal says nothing about a key the caller cannot sign for.
+
+1. Timestamp. It must parse as unix milliseconds and be within `--skew-ms` of the server's clock, either way. The
+   default is 5,000 ms. Otherwise 401 `timestamp-skew`, and `detail` states the server's time and the window. Use
+   `GET /api/v1/time` to measure your offset.
+2. Key and signature. An unknown key and a wrong signature answer the same 401 `auth-failed`. Each address has a bucket
+   of 30 failed attempts refilling at one a second; past it the answer is 429 `auth-failures` with `Retry-After: 30`.
+3. Replay. A signature is accepted once while its timestamp could still pass the skew check: the server remembers it
+   for twice the window plus one millisecond. A second use is 401 `replayed`. A client must therefore not send the same
+   bytes twice in one millisecond; both SDKs keep their timestamps strictly increasing.
+4. Address. If the key has an `ip_allowlist` and the caller is outside it, 403 `ip-not-allowed`.
+
+Then the rate limit, the route's permission, and for a mutation the idempotency key.
+
+## Permissions and scope
+
+| Permission | Allows |
+| :-- | :-- |
+| `read` | every `GET`, and opening the stream |
+| `trade` | placing, cancelling and amending orders, and `cancel-all` |
+| `algo` | starting, pausing, resuming and cancelling algos |
+
+A call without the permission answers 403 `permission-denied`, with the missing permission in `detail`.
+
+`accounts` and `symbols` narrow what a key sees and trades. An instrument outside them answers 403 `out-of-scope`, and
+lists leave such rows out. An option's underlying is allowed when a symbol pattern names its base asset, such as
+`BTC/*`; `GET /options/underlyings` needs a key with every symbol.
+
+Each client has one book, `client:<client_id>`, opened on its first order. Every order and algo goes to it, and a body
+naming a book is refused with `out-of-scope`. Another client's order, fill or algo answers 404, as if it did not exist.
+
+A key narrowed to some accounts cannot start an algo: the router picks venues across every account that lists the
+symbol, so an account scope cannot hold. The answer is 403 `out-of-scope`.
+
+## Rate limits
+
+Each key has two token buckets. Every signed call takes one token from the request bucket; a mutation (any method
+other than `GET`) also takes one from the tighter mutation bucket. An empty bucket answers 429 `rate-limited` with
+`Retry-After` in seconds.
+
+Every signed response carries the bucket it was judged by:
+
+| Header | Meaning |
+| :-- | :-- |
+| `RateLimit-Limit` | the bucket's size (`burst` or `mutation_burst`) |
+| `RateLimit-Remaining` | whole tokens left |
+| `RateLimit-Reset` | seconds until the bucket is full again |
+
+Opening a stream and each market subscription on it take a token from the request bucket too. Changing a key's `rate`
+and reloading resets its buckets.
+
+## Idempotency
+
+Every `POST` and `DELETE` needs an `Idempotency-Key` header of 8 to 128 printable ASCII characters without spaces.
+Without one the answer is 400 `idempotency-key-required`. The key is scoped to the client, and `apid` stores a hash of
+the method, path, query and body beside it.
+
+| A repeat of the key with | Answer |
+| :-- | :-- |
+| the same request, after the first finished | the first answer again, with `Idempotent-Replay: true`; nothing is done |
+| the same request, while the first still runs | 409 `idempotency-in-flight`, `Retry-After: 1` |
+| a different request | 422 `idempotency-mismatch` |
+| the same request, after a call whose outcome is not known | 409 `outcome-unknown` |
+
+A refusal frees the key, because nothing happened: a retry is judged afresh. A call that the backend took and never
+answered leaves the key `outcome-unknown`. So does a call that was running when `apid` stopped. Look at your orders and
+use a new key only if the call did not happen.
+
+Keys are remembered for 24 hours. They are written to `ledger.jsonl` under `--state-dir`, one JSON object per line,
+synced to disk before the call is sent on, so they survive a restart. If the ledger cannot be written, the call is not
+sent and the answer is 503 `ledger-unavailable` with `Retry-After: 1`.
+
+## Client address and `--trust-proxy`
+
+The IP allowlist, the failed-authentication bucket and the audit log use the caller's address. By default that is the
+TCP peer. Behind a TLS terminator the peer is always the terminator, so name it: `--trust-proxy <address or cidr>`,
+repeatable. When the peer is in a trusted range and the request carries `X-Forwarded-For`, `apid` takes the last entry
+of that header as the caller. From any other peer the header is ignored.
+
+## Audit log
+
+`apid` appends to an audit stream under `--audit <dir>`, by default `<state-dir>/audit`. It records every refused
+authentication (`auth.refused`), rate refusal (`rate.refused`), refused route (`route.refused`), every mutation by its
+action (`order.place`, `order.cancel`, `order.cancel_all`, `order.amend`, `algo.start`, `algo.cancel`, `algo.pause`,
+`algo.resume`), and stream opens and refusals (`stream.open`, `stream.refused`). Each entry has the key id as actor,
+the path as subject, and a detail with the status, the request id, the caller's address and the refusal code. Verify
+the stream's hash chain with [`auditcheck`](/docs/reference/cli#auditcheck).
+
+## Errors
+
+Everything that is not 2xx is `application/problem+json`:
+
+```json
+{"type":"urn:raikiri:problem:rate-limited","title":"...","status":429,"code":"rate-limited","detail":"...","request_id":"..."}
+```
+
+Program against `code`. `title` and `detail` may change.
+
+| Code | Status | Meaning |
+| :-- | :-- | :-- |
+| `auth-failed` | 401 | unknown key or bad signature |
+| `auth-failures` | 429 | too many failed authentications from this address |
+| `timestamp-skew` | 401 | timestamp outside the allowed window |
+| `replayed` | 401 | this signature was already used |
+| `ip-not-allowed` | 403 | this key does not accept calls from this address |
+| `key-revoked` | 401 | the key was revoked; sent on a stream before it closes |
+| `permission-denied` | 403 | the key lacks `read`, `trade` or `algo` |
+| `out-of-scope` | 403 | account, symbol or book outside the key's scope |
+| `rate-limited` | 429 | a bucket is empty |
+| `too-many-streams` | 429 | the key has `max_streams` open; `Retry-After: 5` |
+| `too-many-subscriptions` | 429 | a stream holds 64 market subscriptions |
+| `not-found` | 404 | no such path, record, id or subscription, or another client's |
+| `method-not-allowed` | 405 | the path exists under another method |
+| `bad-request` | 400 | malformed body, parameter or stream message |
+| `bad-cursor` | 400 | not a cursor this server issued |
+| `too-large` | | body or headers over the limit |
+| `idempotency-key-required` | 400 | a mutation without a valid `Idempotency-Key` |
+| `idempotency-in-flight` | 409 | a call with this key is still running |
+| `idempotency-mismatch` | 422 | the key was used for a different request |
+| `outcome-unknown` | 409 | an earlier call with this key may have happened |
+| `ledger-unavailable` | 503 | cannot record the call durably, so it was not sent |
+| `backend-unavailable` | 503 | the trading service is not reachable; nothing was sent, safe to retry |
+| `backend-timeout` | 504 | the trading service did not answer; the call may have happened |
+| `bad-gateway` | 502 | an extension's answer could not be used |
+| `unknown-instrument` | 422 | no such instrument, or the id is not digits |
+| `account-mismatch` | | the named account is not the one listing the instrument |
+| `bad-qty` | 422 | `qty` is not a positive decimal |
+| `external-ref-too-long` | 422 | an external reference is at most 40 characters |
+| `order-refused` | from the backend | the desk refused the order before it was queued |
+| `cancel-refused` | from the backend | the desk refused the cancel |
+| `book-refused` | from the backend | the client's book could not be opened |
+| `algo-refused` | from the backend | the parent order cannot run as given |
+| `extension-refused` | | an extension call was refused |
+| `not-amendable` | 409 | only a limit order of your own, not an algo child, can be amended |
+| `amend-in-progress` | 409 | another amend of this order is under way |
+| `amend-unconfirmed` | 409 | the cancel was not confirmed in time; nothing new was placed |
+| `already-amended` | 409 | this order was replaced already |
+| `order-closed` | 409 | the order closed before it could be amended |
+| `algo-child` | 409 | the order belongs to an algo; cancel the algo |
+| `algo-lost` | 410 | `strategyd` restarted and forgot this algo; its children remain ordinary orders |
+
+Risk checks run in `strategyd`, after the 202. An order they refuse reads `status: denied` over REST with a problem in
+its `refusal` field, using these codes:
+
+| Code | Status | Meaning |
+| :-- | :-- | :-- |
+| `risk-refused` | 422 | the risk gate refused this order |
+| `duplicate-order` | 409 | this repeats an order just sent; the earlier one stands |
+| `venue-unavailable` | 503 | no gateway took this order |
+| `order-store-full` | 503 | the order store is full |
+| `naked-short` | 422 | this option sale would be a naked short |
+| `short-margin-unknown` | 422 | the margin for this option sale is not known |
+| `short-margin` | 422 | this option sale needs more margin than the account has |
+| `short-greeks` | 422 | this option sale would pass the book's greek limits |
+
+The stream's `orders` channel does not carry a denial: read the order over REST to see one.
+
+## Conventions
+
+A decimal is a string matching `^-?\d+(\.\d{1,9})?$`: exact, up to nine places and about nine billion in magnitude.
+Timestamps are unix nanoseconds as digit strings, except `server_time_ms` and the signing timestamp. Ids are digit
+strings.
+
+Paged lists take `limit` (default 100, at most 500) and `cursor`. Take `cursor` from the previous page's `next_cursor`.
+A page can be short, even empty, and still have a `next_cursor`: read until it is absent. `since` is a lower bound on
+the row's time in unix nanoseconds.
+
+The curl examples below use a small shell function that signs a read:
+
+```sh
+rk_get() {  # rk_get /api/v1/path [query]
+  local ts sig
+  ts=$(($(date +%s) * 1000))
+  sig=$(printf '%s\nGET\n%s\n%s\n' "$ts" "$1" "${2:-}" \
+    | openssl dgst -sha256 -hmac "$RAIKIRI_API_SECRET" -hex | sed 's/^.* //')
+  curl -s "$RAIKIRI_API_URL$1${2:+?$2}" \
+    -H "X-Raikiri-Key: $RAIKIRI_API_KEY" -H "X-Raikiri-Timestamp: $ts" -H "X-Raikiri-Signature: $sig"
+}
+```
+
+It stamps whole seconds, so two identical calls inside one second are refused as `replayed`.
+
+## Routes
+
+### Server and key
+
+| Method and path | Permission | Returns |
+| :-- | :-- | :-- |
+| `GET /api/v1/time` | none, unsigned | `server_time_ms`, the server's clock as a digit string |
+| `GET /api/v1/health` | none, unsigned | `{"status":"ok"}`: this process is up; it says nothing about what is behind it |
+| `GET /api/v1/whoami` | `read` | the key's `key_id`, `client_id`, `permissions`, `accounts`, `symbols`, `rate` and `max_streams` |
+
+```sh
+curl "$RAIKIRI_API_URL/api/v1/time"
+rk_get /api/v1/whoami
+```
+
+### Account
+
+| Method and path | Permission | Parameters | Returns |
+| :-- | :-- | :-- | :-- |
+| `GET /api/v1/accounts` | `read` | | accounts within the key's scope: `account`, `venue`, `market`, `alive` |
+| `GET /api/v1/balances` | `read` | `account` | balances of the accounts in scope, as each venue last reported them |
+| `GET /api/v1/positions` | `read` | `account`, `instrument_id` | this client's non-flat positions |
+| `GET /api/v1/fills` | `read` | `account`, `instrument_id`, `since`, `cursor`, `limit` | this client's fills, newest first |
+
+Balances are account-level: clients sharing an account see the same balances. Positions are not read from the venue.
+They are folded from the client's own fills with the same accounting `strategyd` uses, because a shared account's venue
+position belongs to no one client.
+
+```sh
+rk_get /api/v1/balances account=binance
+rk_get /api/v1/positions
+```
+
+```python
+client.account.balances(account="binance")
+client.account.positions()
+for fill in client.account.iter_fills(): ...
+```
+
+### Market data
+
+| Method and path | Permission | Parameters | Returns |
+| :-- | :-- | :-- | :-- |
+| `GET /api/v1/instruments` | `read` | `account`, `kind` (`spot`, `perp`, `future`, `option`), `cursor`, `limit` | instruments in scope, paged |
+| `GET /api/v1/instruments/{instrument_id}` | `read` | | one instrument |
+| `GET /api/v1/markets` | `read` | `q`, `limit` | each asset with its listings across venues, listings outside the key's scope removed |
+| `GET /api/v1/options/underlyings` | `read`, every symbol | | underlyings with listed options |
+| `GET /api/v1/options/chain` | `read` | `underlying` and `expiry` (`YYYYMMDD`) required, `venue` | one expiry's chain |
+| `GET /api/v1/options/surface` | `read` | `underlying` required, `venue` | the volatility surface |
+
+An instrument carries `instrument_id`, `account`, `venue`, `market`, `exchange_symbol`, `local_symbol`, `tick_size`,
+`lot_size`, `min_notional`, `contract_value`, `contract_kind` and `asset_class`, and for options `expiry`, `strike` and
+`put_call`. The option answers have the shapes the [admin API](/docs/reference/admin-api#options) describes.
+
+```sh
+rk_get /api/v1/instruments 'account=binance&kind=perp&limit=50'
+rk_get /api/v1/options/chain 'underlying=BTC&expiry=20261225'
+```
+
+Live prices come over [the stream](#stream), not REST.
+
+### Orders
+
+#### `POST /api/v1/orders`
+
+Queues an order. Needs `trade`. A 202 means the desk took it, not that a venue did: follow the order or the stream.
+Unknown body fields are refused.
+
+| Body field | Type | Default | Meaning |
+| :-- | :-- | :-- | :-- |
+| `instrument_id` | digits | required | |
+| `side` | `buy` or `sell` | required | |
+| `order_type` | `limit` or `market` | required | |
+| `qty` | decimal | required | |
+| `price` | decimal | | for a limit order |
+| `tif` | `gtc`, `ioc` or `fok` | `gtc` | time in force |
+| `post_only` | boolean | false | |
+| `reduce_only` | boolean | false | |
+| `account` | string | | if given it must be the account listing the instrument |
+| `external_ref` | string, at most 40 characters | | your own reference; it comes back on the order |
+
+The answer is an ack: `client_order_id`, `status: queued` and `client_id`. See the
+[worked example](#worked-example) for curl.
+
+```python
+ack = client.orders.limit(btc, "buy", "0.001", "60000", post_only=True)
+```
+
+#### `GET /api/v1/orders`
+
+Lists this client's orders, newest first. Needs `read`.
+
+| Parameter | Type | Meaning |
+| :-- | :-- | :-- |
+| `open` | boolean | `true` or `false` |
+| `account` | string | |
+| `instrument_id` | digits | |
+| `since` | nanoseconds | lower bound on the row's time |
+| `cursor`, `limit` | | paging |
+
+An order's `status` is one of `initialized`, `denied`, `submitted`, `accepted`, `partially_filled`, `filled`,
+`canceled`, `rejected`, `expired`, `triggered`, `pending_update`, `pending_cancel`.
+
+```sh
+rk_get /api/v1/orders open=true
+```
+
+#### `GET /api/v1/orders/{client_order_id}`
+
+Returns one order. An order placed a moment ago and not yet persisted answers `submitted`, from what was asked.
+
+#### `GET /api/v1/orders/{client_order_id}/events`
+
+Returns every lifecycle event of the order, oldest first.
+
+#### `DELETE /api/v1/orders/{client_order_id}`
+
+Queues a cancel and answers 202 with `status: cancel_queued`. The order can still fill meanwhile. A child of an algo
+answers 409 `algo-child`.
+
+```python
+client.orders.cancel(ack.id)
+final = client.orders.wait(ack.id)   # polls until the order is closed
+```
+
+#### `POST /api/v1/orders/{client_order_id}/amend`
+
+Cancels the order, waits for the cancel to be confirmed, then places what remains. This is not a venue-side modify: the
+desk has none. The new order has a new id and loses queue position, and nothing rests between the two steps.
+
+| Body field | Type | Meaning |
+| :-- | :-- | :-- |
+| `price` | decimal | the new price; the old one when absent |
+| `qty` | decimal | the new total, counting what already filled; the old one when absent |
+
+Give at least one. The answer is an ack with `replaces` naming the old order. If what filled already covers `qty`, the
+ack has `status: canceled` and there is no new order. `apid` waits up to 2 seconds for the cancel, polling every 50 ms;
+if it is not confirmed the answer is 409 `amend-unconfirmed` and nothing new was placed. An order is replaced once: a
+second amend while one is under way is 409 `amend-in-progress`, and one after it is 409 `already-amended`. If the order
+filled or expired first, the answer is 409 `order-closed`.
+
+```python
+client.orders.amend(ack.id, price="60100")
+```
+
+#### `POST /api/v1/orders/cancel-all`
+
+Cancels this client's open orders, leaving algo children to their algos. The body may narrow it with `account` and
+`instrument_id`. The answer lists `canceled` (cancels queued) and `failed` (refused) order ids.
+
+```python
+client.orders.cancel_all(instrument=btc)
+```
+
+### Algos
+
+An algo is a parent order that `strategyd`'s router works by sending child orders. All routes below need `algo` except
+the two reads, which need `read`. Starting one also needs a key with every account. How the algorithms behave is on
+[the routing page](/docs/concepts/routing).
+
+#### `POST /api/v1/algos`
+
+Starts a parent order and answers 201 with it.
+
+| Body field | Type | Default | Meaning |
+| :-- | :-- | :-- | :-- |
+| `symbol` | string | required | the venue-neutral symbol, such as `BTC/USDT` |
+| `side` | `buy` or `sell` | required | |
+| `market` | `perp` or `spot` | `perp` | |
+| `qty` | decimal | | give this or `notional` |
+| `notional` | decimal | | |
+| `limit` | decimal | | caps every child |
+| `algo` | `sor`, `twap`, `vwap` or `pov` | `twap` | |
+| `horizon_s` | integer | | seconds to work over |
+| `slices` | integer | | |
+| `jitter_bp` | integer | | |
+| `catchup_pct` | integer | | |
+| `profile` | `flat`, `u` or `recorded` | | the volume curve for `vwap` |
+| `pov_bp` | integer | | for `pov`, the share of market volume; 1000 is 10 percent |
+| `max_child_notional` | decimal | | |
+| `external_ref` | string, at most 40 characters | | |
+
+```python
+algo = client.algos.twap("BTC/USDT", "buy", qty="2", horizon_s=600, slices=20)
+```
+
+#### Other algo routes
+
+| Method and path | Returns |
+| :-- | :-- |
+| `GET /api/v1/algos` | this client's algos, newest first |
+| `GET /api/v1/algos/{id}` | one algo with its `children`; 410 `algo-lost` if `strategyd` restarted and forgot it |
+| `POST /api/v1/algos/{id}/pause` | the parent after the change |
+| `POST /api/v1/algos/{id}/resume` | the parent after the change |
+| `POST /api/v1/algos/{id}/cancel` | the parent after the change |
+
+An algo's `status` is one of `pending`, `working`, `paused`, `done`, `cancelled`, `failed`. It reports `qty`, `filled`,
+`working`, `avg_price`, `arrival`, `market_vwap`, `slippage_arrival_bp`, `slippage_vwap_bp`, `fees`, `slices_fired` and
+`child_count`.
+
+### Extensions
+
+`GET` and `POST /api/v1/x/{extension}/{path}` reach a route of a loopback service that the owner listed in the key
+file. Only listed routes are reachable. The service's records must carry the client in the listed field: a list is
+filtered to this client, a record reached by id must be this client's, and a `POST` has the client set from the key. A
+body naming another client is refused, as is a `symbol` outside the key's scope. A `POST` needs an `Idempotency-Key`.
+
+## Stream
+
+The stream is a WebSocket at `GET /api/v1/stream` on the same port. The upgrade is a signed `GET` of the path with an
+empty query and body, and needs `read`. A key holds at most `max_streams` connections; one more answers 429
+`too-many-streams`.
+
+On connect the server sends a hello:
+
+```json
+{"type":"hello","epoch":"1793000000000000000","seq":"118","heartbeat_ms":5000,"client_id":"acme"}
+```
+
+`epoch` identifies this run of the server: a sequence number from another epoch means nothing. `seq` is the latest
+sequence for this client. The server sends a `heartbeat` frame every `heartbeat_ms` (5,000 ms); reconnect after three
+missed.
+
+### Client messages
+
+A message is JSON of at most 64 KiB.
+
+```json
+{"op":"subscribe","id":"p","channels":["orders","fills","positions","balances","algos"],"resume_from":"118","epoch":"1793000000000000000"}
+{"op":"subscribe","id":"q1","quotes":["1001","2001"],"hz":5}
+{"op":"subscribe","id":"b1","book":"1001","levels":10}
+{"op":"unsubscribe","id":"q1"}
+{"op":"ping","id":"x"}
+```
+
+| Field | Meaning |
+| :-- | :-- |
+| `channels` | this client's own events: `orders`, `fills`, `positions`, `balances`, `algos` |
+| `resume_from` | optional; the last `seq` you processed. Everything after it that is still held is sent first |
+| `epoch` | the epoch of the hello you are resuming from. If the server's differs it started over, and you get a gap |
+| `quotes`, `greeks`, `funding`, `ticker` | instrument ids |
+| `book` | one instrument id; `levels` caps each side |
+| `hz` | asked cadence, capped by the server |
+
+The private channels share one sequence per client. `seq` increases, and skips what this subscription filters out.
+`apid` holds the last 65,536 events per client for resuming. Market subscriptions are passed through from the
+backend's stream and carry current values: a slow reader gets fewer of them, not older ones. A stream holds at most 64
+market subscriptions, and each instrument is checked against the key's scope.
+
+### Server frames
+
+| `type` | Carries | Meaning |
+| :-- | :-- | :-- |
+| `hello` | `epoch`, `seq`, `heartbeat_ms`, `client_id` | sent once on connect |
+| `heartbeat` | `ts`, `seq` | every `heartbeat_ms` |
+| `ack` | `id`, `seq` | a subscribe or unsubscribe was accepted |
+| `pong` | | answer to a `ping` |
+| `order` | `seq`, `order_event` | a lifecycle event of one of this client's orders |
+| `fill` | `seq`, `fill` | a fill |
+| `position` | `seq`, `position` | one of this client's positions |
+| `balance` | `seq`, `balance` | an account's balances |
+| `algo` | `seq`, `algo` | on each change of status, filled, working or slices fired |
+| `algo_lost` | `seq`, `algo_lost` | `strategyd` restarted and forgot this algo; its children remain ordinary orders |
+| `gap` | `from` and `to`, or `seq`, with `reason` | events are gone; refetch over REST |
+| `quotes`, `book`, `greeks`, `funding`, `ticker` | `id`, `ts`, the rows | market data |
+| `problem` | `id`, `problem` | a refused subscribe or message, or `key-revoked` before the socket closes |
+
+A `gap` with `from` and `to` means a resume asked for events that are no longer held. A `gap` with `seq` and `reason`
+means the backend's feed lost events before they reached this sequence. Either way, refetch orders and positions over
+REST. Fills are recovered by the server's own pull within seconds.
+
+A reader that falls behind loses market frames first: once 1 MiB is queued for a connection, market frames are dropped.
+At 16 MiB queued the server closes the connection.
+
+## Related
+
+- [Trade from another machine](/docs/guides/client-api)
+- [Python SDK](/docs/guides/python-sdk) and [C++ SDK](/docs/guides/cpp-sdk)
+- [Command line: apid](/docs/reference/cli#apid)

@@ -1,0 +1,109 @@
+---
+title: Metrics
+description: The Prometheus metrics admind exposes about each gateway, and the other places to read the same numbers.
+---
+
+raikiri exposes gateway health, venue clock offsets and latency histograms in the Prometheus text format. This page
+says where the numbers come from, lists every metric with its labels, and points to the JSON routes and the script
+that show the same data.
+
+## Where metrics are exposed
+
+Only `admind` serves metrics, at `GET /metrics` on its HTTP port:
+
+```sh
+curl http://127.0.0.1:8787/metrics
+```
+
+The gateways do not listen on a port of their own. Each `gatewayd` writes a JSON snapshot of its subscriptions,
+message rates, clock estimate and latency series every 5 seconds to `<runtime dir>/stats/<account>.json`, and `admind`
+renders all the snapshots it finds on each scrape. One scrape of `admind` therefore covers every gateway on the
+machine, and a gateway's numbers are at most one snapshot old.
+
+A snapshot older than 30 seconds marks its gateway as stale. A gateway whose process is gone is down and reports only
+`raikiri_gateway_up`. `strategyd`, `apid`, `persisterd`, `candled` and `refd` expose no Prometheus metrics.
+
+A minimal scrape configuration:
+
+```yaml title="prometheus.yml (excerpt)"
+scrape_configs:
+  - job_name: raikiri
+    static_configs:
+      - targets: ["127.0.0.1:8787"]
+```
+
+`admind` has no authentication, so scrape it from the same machine or through a tunnel.
+
+## Metrics
+
+Every sample carries `account` (the gateway's account name, such as `bybit` or `bybit-spot`) and `venue`.
+
+### Gateway
+
+| Metric | Type | Labels | Meaning |
+| :-- | :-- | :-- | :-- |
+| `raikiri_gateway_up` | gauge | `account`, `venue` | 1 while the gateway's snapshot is fresh, 0 when it is stale or the process is gone |
+| `raikiri_gateway_messages_per_second` | gauge | `account`, `venue` | market-data messages a second |
+
+### Venue clock
+
+Each gateway measures the venue's clock against its own through the venue's server-time method, at start and then
+hourly, taking the shortest of five round trips. These gauges carry an extra `method` label naming that method. A venue
+with no server-time method reports `none` and has no clock samples at all.
+
+| Metric | Type | Meaning |
+| :-- | :-- | :-- |
+| `raikiri_clock_offset_seconds` | gauge | venue clock minus ours |
+| `raikiri_clock_uncertainty_seconds` | gauge | half the probe round trip plus half the stamp resolution |
+| `raikiri_clock_rtt_seconds` | gauge | round trip of the probe the offset was taken from |
+| `raikiri_clock_sample_age_seconds` | gauge | age of the probe the offset was taken from |
+
+### Latency
+
+| Metric | Type | Meaning |
+| :-- | :-- | :-- |
+| `raikiri_latency_seconds` | histogram | cumulative since the gateway started; `_bucket`, `_sum` and `_count` series |
+| `raikiri_latency_max_seconds` | gauge | the largest value in the trailing window |
+| `raikiri_latency_below_zero_total` | counter | values that came out negative and were clamped up to zero |
+
+The latency series carry two more labels:
+
+| Label | Values |
+| :-- | :-- |
+| `channel` | the market-data channel (`bbo`, `trades`, `depth`, `funding`, `ticker`, `greeks`), or `orders` for the order stages |
+| `stage` | which interval was measured: `feed`, `internal`, `kernel_queue`, `rest`, `ws_ping`, `order_ack` or `order_fill` |
+
+The histogram has 36 buckets, five to a decade from 1 microsecond to 10 seconds (upper bounds 1, 1.585, 2.512, 3.981
+and 6.31 times each power of ten), plus `+Inf`. Bucket counts are cumulative since the gateway started, so a gateway
+restart resets them; use `rate()` over the buckets for a windowed quantile:
+
+```txt
+histogram_quantile(0.99, sum by (le, account) (rate(raikiri_latency_seconds_bucket{channel="bbo",stage="feed"}[5m])))
+```
+
+A non-zero `raikiri_latency_below_zero_total` on the `feed` stage means a message appeared to arrive before the venue
+stamped it, which points at the clock offset: check `raikiri_clock_offset_seconds` and
+`raikiri_clock_sample_age_seconds` for that account.
+
+## The same numbers elsewhere
+
+| Where | What |
+| :-- | :-- |
+| `GET /cache/latency` and `GET /cache/latency/{account}` | the clock and latency sections of the snapshots as JSON, with the percentiles the gateway computed |
+| `GET /cache/stats` and `GET /cache/stats/{account}` | the whole snapshot, including what each gateway is subscribed to |
+| `GET /v1/venues/metrics` | one row per gateway with clock, feed lag per channel and message rates over the gateway's rolling minute |
+| `scripts/venue_metrics.sh` | prints `/v1/venues/metrics` as a table, one line per gateway |
+
+```sh
+ADMIN=http://127.0.0.1:8787 scripts/venue_metrics.sh
+```
+
+The script needs `curl`, `jq` and `column`. Its columns are the account, whether the gateway is alive, the clock offset
+with its uncertainty and round trip, how long ago it was measured, the drift, what bounds the clock, the feed lag for
+quotes and trades as p50/p99 in milliseconds, messages per second for each, how many instruments are priced out of the
+catalogue, and the number of socket reopens. A lag prefixed with `~` is raw, not corrected for the clock offset.
+
+## Related
+
+- [Admin API: debug routes](/docs/reference/admin-api#debug-routes)
+- [Troubleshooting](/docs/reference/troubleshooting)

@@ -1,0 +1,234 @@
+---
+title: Configuration
+description: Every configuration file, where each is looked up, the secret reference syntax and the environment variables the programs read.
+---
+
+raikiri is configured by a few files under one directory, by command-line flags, and by environment variables that
+say where files and data live. This page lists each file with its keys, where the programs look for it, how a secret
+reference is resolved, and every environment variable. Flags are in the [command line reference](/docs/reference/cli).
+
+## Where files and data live
+
+Three directories matter. Each is chosen by an environment variable and has a fallback.
+
+| Directory | Chosen by | Fallback | Holds |
+| :-- | :-- | :-- | :-- |
+| Configuration | `RAIKIRI_CONFIG_DIR` | `config` under the working directory | `venues.yaml`, `risk.yaml` |
+| Runtime | `RAIKIRI_RUNTIME_DIR` | `$XDG_RUNTIME_DIR/raikiri`, else `/tmp/raikiri-<uid>` | shared-memory segments `shm/gw.<account>` and `shm/ref.mid`, stats snapshots `stats/<account>.json` |
+| Data | `RAIKIRI_DATA_DIR` | `raikiri-data` under the working directory | journals `journal/gatewayd-<account>` and `journal/strategyd`, audit streams `audit/strategyd` and `audit/admind`, the books file `books.jsonl` |
+
+Every process of one deployment must agree on the runtime directory, because that is how they find each other's
+segments. An empty variable counts as unset for the configuration and runtime directories.
+
+The fallbacks for configuration and data are relative paths, so they depend on the directory a process is started
+from. Set the variables explicitly for anything long-lived. `make up` sets `RAIKIRI_DATA_DIR` to `/tmp/raikiri-dev`.
+
+## `config/venues.yaml`
+
+`gatewayd` reads `<config dir>/venues.yaml` at start and takes the entry for its own venue. The file sets each venue's
+rate budget and a few venue-specific switches.
+
+```yaml title="config/venues.yaml (excerpt)"
+venues:
+  binance:
+    order_answer_timeout_ms: 15000
+    # the option wallet read: account (/eapi/v1/account) or margin (/eapi/v1/marginAccount)
+    option_account: margin
+    limits:
+      - { name: weight, window_ms: 60000, max: 2160, reserve: 216, match: ["/fapi/"] }
+      - { name: ws_streams, kind: ws_streams, market: perp, max: 150 }
+    default_cost: 40
+    costs:
+      - { match: "/fapi/v1/order", cost: 1 }
+```
+
+| Key under `venues.<name>` | Type | Default | Meaning |
+| :-- | :-- | :-- | :-- |
+| `order_answer_timeout_ms` | integer | 15000 | how long an order waits for the venue's answer; 0 disables the timeout |
+| `book_depth` | integer | 0 | the depth tier to subscribe; 0 keeps the adapter's tier, and a tier the venue does not have is refused |
+| `market_data_feed` | string | empty | an adapter-specific feed; empty keeps the adapter's. `gatewayd --feed=` wins over it |
+| `option_account` | string | empty | Binance options: `margin` or `account`, which wallet endpoint is read |
+| `option_account_mode` | string | empty | the account mode the venue must report before options trade on it; empty compares nothing |
+| `limits` | list | empty | rate limits; each entry's keys are explained in [Rate limits](/docs/guides/rate-limits) |
+| `costs` | list of `match` and `cost` | empty | what a REST request costs, by path |
+| `default_cost` | integer | 1 | the cost of a request no rule matches |
+
+The loader validates every limit and refuses the whole file on the first fault, naming the venue and the limit: an
+unnamed limit, an unknown `kind`, `max` of 0, a missing or misplaced `window_ms`, a `reserve` that is not below `max`,
+a `scope` on anything but `ws_messages`, a `market` other than `perp`, `spot` or `option`, `match` or `reserve` on a
+limit that is not `rest`, a name used twice, or a cost rule with an empty `match`.
+
+What turns it off: a file that is missing or does not load makes `gatewayd` log a warning ending in
+`— running unlimited` and run with no rate limits. A venue that is not listed logs
+`no rate budget configured — running unlimited`. Neither stops the gateway, so check the log after editing the file.
+
+## `config/risk.yaml`
+
+`strategyd` reads `<config dir>/risk.yaml`, or the file named by `--risk`. A file named by `--risk` must load. The
+default file may be absent: `strategyd` then logs
+`strategyd: no <path> — orders are not checked against any notional limit` and applies only `max_open_orders: 64` and
+`max_price_band_bp: 500`. What each limit means and how the risk gate applies it is on
+[the risk page](/docs/concepts/risk).
+
+```yaml title="config/risk.yaml"
+defaults:
+  max_open_orders: 64
+  max_price_band_bp: 500
+  max_order_notional: 20
+  max_instrument_notional: 20
+  max_strategy_notional: 100
+  max_orders_in_window: 100
+  order_window_ms: 1000
+  max_repeat_entries: 120
+  repeat_window_ms: 60000
+  max_quote_age_ms: 10000
+strategies:
+  # make demo quotes one sim lot, $50 of btc; demo-maker trades only the sim venue
+  # a maker quotes the same price again after a fill, so it opts out of the duplicate check
+  demo-maker: { max_order_notional: 100, max_instrument_notional: 200, max_strategy_notional: 400, max_repeat_entries: 0, duplicate_window_ms: 0 }
+```
+
+The file has four top-level keys.
+
+| Key | Meaning |
+| :-- | :-- |
+| `defaults` | the limits every strategy starts from |
+| `strategies` | a map keyed by strategy name or id; a field set there replaces the default. When both a name and an id match, the name's entry wins |
+| `internal_cross` | the desk matching its own clients; off unless enabled here or on the risk page, whose saved setting then wins |
+| `notify_webhook` | a secret reference to a webhook URL, never the URL itself; unset sends nothing |
+
+Every limit is optional, and an unset limit is off. Notionals are whole units of the instrument's quote currency.
+
+| Limit | Type | Meaning |
+| :-- | :-- | :-- |
+| `max_open_orders` | integer | open orders at once |
+| `max_price_band_bp` | integer | how far from the market a price may be, in basis points |
+| `max_order_notional` | integer | notional of one order |
+| `max_instrument_notional` | integer | notional per instrument |
+| `max_strategy_notional` | integer | notional per strategy |
+| `max_lots` | map of `spot`, `perp`, `future`, `option` | a ceiling in lots per market type |
+| `max_option_premium` | integer | option premium per order, whole quote units |
+| `max_option_open_lots` | integer | open option contracts per instrument, in lots |
+| `max_orders_in_window`, `order_window_ms` | integers | orders a book may send in a sliding window; unset or zero is off |
+| `max_repeat_entries`, `repeat_window_ms` | integers | fill-then-re-entry cycles in a window; unset or zero is off |
+| `max_quote_age_ms` | integer | the oldest quote an order may lean on; unset or zero is off |
+| `duplicate_window_ms` | integer | how long an identical order counts as a duplicate; 0 lets a book repeat itself on purpose |
+| `max_naked_short`, `max_short_vega`, `max_short_gamma` | integers | short option limits, whole USD |
+| `short_margin_buffer_bp` | integer | the spare margin share a short option opening must leave |
+
+| Key under `internal_cross` | Type | Default | Meaning |
+| :-- | :-- | :-- | :-- |
+| `enabled` | boolean | false | the master switch |
+| `max_spread_bp` | integer | 20 | |
+| `max_quote_age_ms` | integer | 1000 | |
+| `hold_ms` | integer | 0 | |
+| `against_desk` | boolean | false | |
+| `books` | map by book name | empty | per book: `enabled` (false), `fee_bp` (0), `instruments` (empty list) |
+
+## `config/database.yaml`
+
+```yaml title="config/database.yaml"
+# dsn is a reference (env:, file:, exec:), not the connection string
+database:
+  dsn: env:RAIKIRI_PG_DSN
+```
+
+The file documents where the PostgreSQL connection string comes from. In this release none of the programs reads it:
+`admind`, `persisterd` and `candled` take the connection string from `--dsn` or, when that is absent, from the
+`RAIKIRI_PG_DSN` environment variable. Set the variable, or pass `--dsn`. Without either, `admind` runs and answers
+history routes with 503, and `persisterd` and `candled` exit with status 2.
+
+## `config/client-keys.example.json`
+
+The template for `apid --keys`. Each key names its client, permissions, accounts, symbols, rate limits and IP
+allowlist, and a reference to its secret. Every field is described in the
+[client API reference](/docs/reference/client-api#the-key-file). `apid` has no default path for it: `--keys` is
+required.
+
+## Secret references
+
+API keys, key secrets, the stream secret and the webhook URL are never written into a file or a command line. You give
+a reference, and the program resolves it at start into memory that is locked against swapping (`mlock`) and zeroed
+when it is released. A program that holds venue credentials or client keys also disables core dumps.
+
+```txt
+env:BYBIT_API_KEY
+file:/etc/raikiri/bybit-secret
+exec:vault kv get -field=secret kv/bybit
+op://vault/item/field
+```
+
+| Scheme | Resolves to | Fails when |
+| :-- | :-- | :-- |
+| `env:NAME` | the value of the environment variable | the variable is unset or empty (`secret not found`) |
+| `file:PATH` | the file's contents | the file is missing or empty (`secret not found`), or cannot be read (`secret read failed`) |
+| `exec:CMD` | the standard output of the command, run through `/bin/sh` with the environment intact | the command exits non-zero (`secret command failed`) or prints nothing (`secret not found`) |
+| `op:PATH` or `op://PATH` | the 1Password item, read with the `op` CLI | `op` is missing or not authenticated (`secret manager not authenticated`); a reference with shell metacharacters is refused |
+| `literal:VALUE` | the value itself | never; see below |
+
+Rules that apply to every scheme:
+
+- A string with no colon is read as `env:`, so `BYBIT_API_KEY` means the environment variable of that name.
+- A scheme with an empty payload is a `malformed secret reference`. A scheme other than the five above is an
+  `unknown secret scheme`. A raw secret that happens to contain a colon is therefore rejected, not used.
+- One trailing newline is trimmed, so a file written by `echo` works.
+- A secret is at most 512 bytes; a longer one is `secret too large`.
+
+`literal:` is the only scheme that puts key material in a configuration file or a process listing. `gatewayd` accepts
+it with a warning that it is fine for a demo only. `admind --stream-secret` refuses it. `apid` accepts only `env:`,
+`file:` and `exec:` for key secrets.
+
+For `op:` references, `gatewayd` probes the 1Password CLI once at start and logs how it authenticates. It can use a
+service account (`OP_SERVICE_ACCOUNT_TOKEN`), a Connect server (`OP_CONNECT_HOST` and `OP_CONNECT_TOKEN`) or an
+interactive `op signin` session. Each resolution spawns a process, so secrets are resolved only at start.
+
+Programs log where a credential comes from (`gatewayd: api key from env`), never its value.
+
+## Environment variables
+
+### Read by the programs
+
+| Variable | Read by | Default | Meaning |
+| :-- | :-- | :-- | :-- |
+| `RAIKIRI_CONFIG_DIR` | `gatewayd`, `strategyd` | `config` | the directory holding `venues.yaml` and `risk.yaml` |
+| `RAIKIRI_RUNTIME_DIR` | every program that touches a segment | `$XDG_RUNTIME_DIR/raikiri`, else `/tmp/raikiri-<uid>` | segments and stats snapshots |
+| `XDG_RUNTIME_DIR` | same | | used only when `RAIKIRI_RUNTIME_DIR` is unset |
+| `RAIKIRI_DATA_DIR` | `gatewayd`, `strategyd`, `admind` | `raikiri-data` | journals, audit streams, the books file, the option settlement ledger |
+| `RAIKIRI_BOOKS_FILE` | programs that load the book registry | `<data dir>/books.jsonl` | the file that records every book |
+| `RAIKIRI_JOURNAL_RETAIN` | `gatewayd` | 8 | journal segments kept per account; `0` keeps all |
+| `RAIKIRI_LOG_REQUESTS` | `gatewayd` | unset | when set, the REST request ledger logs verbosely |
+| `RAIKIRI_PG_DSN` | `admind`, `persisterd`, `candled` | none | the PostgreSQL connection string when `--dsn` is absent |
+| `OP_SERVICE_ACCOUNT_TOKEN`, `OP_CONNECT_HOST`, `OP_CONNECT_TOKEN` | the `op` CLI, for `op:` references | | how 1Password authenticates |
+
+Any variable named in an `env:` reference is read as well.
+
+### Read by the SDKs and examples
+
+| Variable | Read by | Default | Meaning |
+| :-- | :-- | :-- | :-- |
+| `RAIKIRI_API_URL` | Python and C++ SDKs | `http://127.0.0.1:8900` | the base URL of `apid` |
+| `RAIKIRI_API_KEY` | SDKs | required | the key id |
+| `RAIKIRI_API_SECRET` | SDKs | required | the key's secret |
+| `RAIKIRI_EXAMPLES_LIVE` | the programs under `examples/` | unset | `yes` lets an example run against a URL that is not loopback |
+| `RAIKIRI_APID` | `examples/paper/paper.py` | the first `apid` found under `build/` | the `apid` binary the paper deployment starts |
+
+### Read by the scripts and the Makefile
+
+| Variable | Read by | Default | Meaning |
+| :-- | :-- | :-- | :-- |
+| `PRESET` | `make`, `scripts/dev_up.sh` | `dev-asan` | the CMake preset and build directory |
+| `VENUES` | `make up` | every venue | the venues to start, separated by spaces or commas |
+| `SPOT` | `make up` | `auto` | `none` leaves out the spot legs |
+| `PORT`, `STREAM_PORT` | `make up` | 8787, `PORT` + 1 | `admind`'s ports |
+| `WEB_PORT` | `make up`, `make web` | 5173 | the terminal's dev server port |
+| `WEB` | `make up` | | `none` does not start the terminal |
+| `UPSTREAM` | `make up` | unset | `name=port`, passed to `admind --upstream` |
+| `ADMIN` | `scripts/venue_metrics.sh` | `http://127.0.0.1:8787` | the `admind` to ask |
+| `PG_DSN` | `make dup` | `postgresql://raikiri:raikiri@localhost:5432/raikiri` | exported as `RAIKIRI_PG_DSN` for the local stack |
+| `CLANG_FORMAT` | `make fmt` | clang-format 18 if found | the formatter binary |
+
+## Related
+
+- [Rate limits](/docs/guides/rate-limits) for the keys of a `limits` entry
+- [Risk](/docs/concepts/risk) for what the limits do
+- [Command line](/docs/reference/cli) for flags

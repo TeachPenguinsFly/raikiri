@@ -1,0 +1,126 @@
+---
+title: Lighter
+description: The Lighter adapter, covering perpetuals with rollup-signed orders and spot market data.
+---
+
+The Lighter adapter serves perpetuals with order entry and spot as market data. Orders are rollup transactions signed
+with an API key over a Schnorr scheme and sent on the stream socket, with REST as the fallback; market data and account
+events use the same socket endpoint.
+
+## Start a gateway
+
+```sh
+gatewayd --venue=lighter --market=perp \
+         --api-key=env:LIGHTER_ACCOUNT --api-secret=env:LIGHTER_API_KEY
+gatewayd --venue=lighter --market=spot
+```
+
+`--market` accepts `perp` and `spot`. The adapter reads no `--feed` value.
+
+## Markets and symbols
+
+Lighter identifies a market by a numeric market id, and channels and orders use that id. The symbol is the base asset
+alone, such as `BTC`: every perpetual is margined and quoted in USDC, and the catalogue row names only the base. The
+catalogue comes from `/api/v1/orderBookDetails`, which lists perpetuals and spot in one body together with the funding
+clamps. A row missing its id or its decimals fails the whole parse, because half a catalogue would read downstream as
+delistings.
+
+Prices and sizes are integers on the wire. A price must fit 32 bits and a base amount 48 bits; an order outside either
+range is refused before signing. Funding settles hourly on the hour, and the rate is quoted per eight hours.
+
+## Market data
+
+REST and the socket share one host, `mainnet.zklighter.elliot.ai`, with the socket at `/stream`.
+
+| Channel | Lighter channel | Notes |
+| :-- | :-- | :-- |
+| `bbo`, `depth` | `order_book/<market id>` | The book is the quote. The per-market ticker channel is not subscribed, which saves a third of the message budget. |
+| `trades` | `trade/<market id>` | The subscribe answer replays the last fifty prints, some of them hours old. |
+| `funding` | `market_stats/all`, `spot_market_stats/all` | The only all-market channels that cover every market. |
+
+A book update applies only when its `begin_nonce` equals the nonce of the last applied update. A reopened socket's
+books have lost that chain and publish nothing until a new snapshot lands. The frame's `offset` field is the API
+server's own counter, jumps on reconnect and is not used. A snapshot larger than the book's level limit is refused and
+the book stays dark.
+
+The whole gateway uses one socket. Lighter limits messages per address, not per socket, and the subscribe pace is
+that limit: a reopen resends the whole set at that pace, books first, then the statistics, then trades, each
+channel once. Past the limit the venue answers code 30009. The adapter remembers which subscribes are unanswered so it
+can tell which one a 30009 refused, holds further messages for 10 s and asks for that channel again.
+
+A REST 429 on Lighter also throttles the same address's sockets, so the data client uses REST for the catalogue only.
+
+## Order entry
+
+An order is a signed transaction. The adapter builds the transaction, hashes it with Poseidon2 over the Goldilocks
+field, signs the hash with Schnorr over the ecGFp5 curve, and sends the result on the socket (budgeted under
+`ws:sendtx`) or to `/api/v1/sendTx`. Every stage of the signer is pinned to the reference signer's outputs in
+`tests/venues/lighter/sign_test.cpp`.
+
+| Command | Transaction |
+| :-- | :-- |
+| Limit, good till cancelled | limit, good-till-time with an expiry of 28 days. The venue allows 5 minutes to 30 days. |
+| Limit with the post-only flag | limit, post-only |
+| Limit, IOC | limit, immediate-or-cancel |
+| Market | market, immediate-or-cancel. A worst price is required, so a market command must carry a price. |
+| FOK | refused: `lighter has no fill-or-kill` |
+| Reduce-only flag | set on the transaction |
+| Amend | refused: `lighter amend is not wired; cancel and replace` |
+
+The client order id is a ULID, and its low 48 bits become the venue's client order index, by which cancels and fills
+are matched.
+
+Each API key has a nonce sequence, and the next nonce can be read from `/api/v1/nextNonce`. A transaction the venue
+rejects leaves its nonce unused, which a sequential key must then fill. An HTTP 200 on
+`sendTx` is only the API server's acceptance. What the sequencer made of the transaction arrives on the account
+stream, and a transaction sent without an answer is treated as possibly accepted, not as rejected.
+
+## Private stream and reconciliation
+
+The private stream is `AuthSubscribe`. The adapter opens a second socket and subscribes to
+`account_all_orders/<account index>` and `account_all_trades/<account index>`, each with an auth token of the form
+`deadline:account:key:signature`. The venue caps a token's life at 8 hours, and every reopen signs a new one.
+
+Fills come from the trades channel alone; the orders channel gives accepts and closes. A close that arrives before its
+trades waits for them, so an order is never closed with a fill unaccounted for.
+
+The poller reads the account (positions and balances), active orders and recent trades (the newest 100) for
+perpetuals, authenticated with the same kind of token.
+
+## Authentication
+
+Lighter does not use a key and secret pair in the usual sense.
+
+| Flag | Holds |
+| :-- | :-- |
+| `--api-key` | `account_index:api_key_index`, two integers. The key index is at most 254. |
+| `--api-secret` | The API private key: 40 bytes of hex, as the venue's key generator prints it. |
+
+A malformed value in either stops the gateway with a message naming the expected form. Without them the gateway runs
+as market data and refuses orders one by one.
+
+## Rate limits
+
+| Limit | Figure | Covers |
+| :-- | :-- | :-- |
+| `requests` | 54 a minute, 12 reserved for orders | every path under `/api/` |
+| `send_tx` | 54 a minute | transactions, over REST and on the socket together |
+| `ws_minute` | 180 messages a minute across the address | every outbound socket frame |
+| `ws_burst` | 6 messages per 2 s across the address | the same frames |
+| Sockets | 500 subscriptions on 1 socket | |
+
+The capability row records the order rate as 1 a second, a standard account's 60 transactions a minute. Both message
+rows apply to every outbound frame, including pings, and a frame that would exceed them is held or dropped.
+
+## Testnet
+
+`--testnet` switches to `testnet.zklighter.elliot.ai` and to the testnet chain id, which is part of every signed hash.
+The clock offset is still measured against the mainnet host.
+
+## Known limits
+
+- Orders on perpetuals only; spot is market data.
+- No amend, no batch cancel, no FOK.
+- No funding ledger: funding charges are not read, so funding PnL is not tracked on Lighter.
+- No candle reader. Lighter's candle endpoint is keyed by market id, not by symbol, and the reader is not written.
+- One socket for all market data, with a message budget that makes a full resubscribe slow.

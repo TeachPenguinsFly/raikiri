@@ -1,0 +1,133 @@
+---
+title: Binance
+description: The Binance adapter, covering USD-M perpetuals and options with order entry, and spot market data.
+---
+
+The Binance adapter serves USD-M perpetual futures and European options with order entry, and spot as market data
+only. Perpetual orders go over the WebSocket API with REST as the fallback, option orders over REST, and account events
+come back on a listen-key stream.
+
+## Start a gateway
+
+```sh
+gatewayd --venue=binance --market=perp
+gatewayd --venue=binance --market=spot
+gatewayd --venue=binance --market=option
+```
+
+`--market` accepts `perp`, `spot` and `option`. The adapter reads no `--feed` value. One venue-level key in
+`config/venues.yaml` is specific to Binance: `option_account`, which is `margin` to read option balances from
+`/eapi/v1/marginAccount`, or `account` (also the meaning of an empty value) to read `/eapi/v1/account`. Any other value
+stops the gateway with `option_account must be account or margin`. The shipped file sets `margin`.
+
+## Markets and symbols
+
+Symbols are Binance's own, `BTCUSDT` on spot and on the perpetual. An option is named like `BTC-261225-85000-C`. Stream
+names use the lowercased symbol, which the adapter does for you. Tick size, lot size and minimum notional come from the
+filters of each `exchangeInfo` row; futures and spot spell the notional filter differently and the parser reads both.
+
+The spot listing is requested with `symbolStatus=TRADING&showPermissionSets=false`, because the unfiltered answer is
+6.7 MB.
+
+## Market data
+
+| Market | REST host | Stream host |
+| :-- | :-- | :-- |
+| Perpetuals | `fapi.binance.com` | `fstream.binance.com` |
+| Spot | `api.binance.com` | `stream.binance.com` |
+| Options | `eapi.binance.com` | `fstream.binance.com` |
+
+| Channel | Stream | Notes |
+| :-- | :-- | :-- |
+| `bbo` | `<symbol>@bookTicker` | Pushed on every change of the top. |
+| `trades` | `<symbol>@trade` | Options: `<underlying>@optionTrade`, every contract of the underlying on one stream. |
+| `depth` | `<symbol>@depth@500ms` | Spot: `<symbol>@depth`. The 500 ms cadence is deliberate: at 100 ms the venue drops sockets whose reader falls behind. |
+| `funding` | `<symbol>@markPrice@1s` | Options: `<underlying>@optionMarkPrice`. |
+
+Binance splits delivery across socket paths. On futures, `bookTicker`, `depth` and `trade` arrive only on `/stream`
+and `markPrice` only on `/market/stream`; options split between `/public/stream` and `/market/stream`. The adapter
+opens a pool for each.
+
+The order book is seeded over REST and then chained. The first depth event for an instrument triggers a snapshot
+request of 100 levels (`/fapi/v1/depth` or `/api/v3/depth`); events that arrive meanwhile are buffered, up to 64. Once
+the snapshot lands, a buffered event that straddles its `lastUpdateId` starts the chain, and on futures every later
+event must carry a `pu` equal to the previous event's `u`. A break drops the book and asks for a new seed. Levels
+outside the band the seed covered are dropped, and a book holds at most 1,000 levels a side.
+
+Seeds are sent at most one every 25 ms and each is admitted by the rate budget, at weight 5. A full-catalogue start
+therefore cannot seed every book in the first minute; the gateway logs its progress every 15 s while books are cold.
+
+`bookTicker` pushes only changes, so a quiet instrument would have no quote after a start. One REST call to
+`/fapi/v1/ticker/bookTicker` lists every symbol's top and fills those in. Three more polls run on perpetuals: funding
+information and the 24-hour ticker table once a minute each, and open interest, which Binance does not stream, for the
+60 perpetuals with the largest turnover, one every 5 s, so each about every five minutes.
+
+## Order entry
+
+Perpetual orders go out on the WebSocket API at `ws-fapi.binance.com/ws-fapi/v1` with the methods `order.place`,
+`order.cancel` and `order.modify`. While that socket is not ready, the same signed query is sent over REST to
+`/fapi/v1/order` (POST places, DELETE cancels, PUT amends). Option orders go over REST to `/eapi/v1/order`; Binance
+options have no amend and no WebSocket order entry, and an amend is refused per order.
+
+| Command field | Binance field |
+| :-- | :-- |
+| Limit or market | `type`: `LIMIT`, `MARKET`. Options accept limit orders only. |
+| Time in force | `timeInForce`: `GTC`, `IOC`, `FOK` |
+| Post-only flag | `timeInForce`: `GTX`. A post-only market order is refused. |
+| Reduce-only flag | `reduceOnly=true` |
+| Client order id | up to 36 characters |
+
+Leverage and margin type are kept per symbol on Binance. The adapter sets them through `/fapi/v1/leverage` and
+`/fapi/v1/marginType` and reads both back from `/fapi/v1/symbolConfig`.
+
+Before each order the adapter spends its weight from the rate budget as an order-class request, which may use the
+reserve. A local refusal rejects the order with class `RateLimited` and the wait in milliseconds. An order that was
+sent and got no answer is reported as a gap after the answer timeout, and reconciliation settles it.
+
+## Private stream and reconciliation
+
+The private stream is `ListenKey`. The adapter posts to `/fapi/v1/listenKey`, connects to `/private/ws/<key>` on the
+futures stream host, and renews the key every 30 minutes; the key lapses at 60, so one missed renewal is survivable.
+Options use a key of their own from `/eapi/v1/listenKey`, though their stream also connects to the futures host.
+
+The poller reads positions (`/fapi/v3/positionRisk`, `/eapi/v1/position`), open orders, trade history and balances on
+perpetuals and options, and funding charges on perpetuals from `/fapi/v1/income`. Perpetual balances come from
+`/fapi/v2/account`, the one read that states whether multi-asset margin is on. Option trade history takes one symbol
+per call, so the adapter reads `/eapi/v1/bill` first to learn which symbols moved.
+
+## Authentication
+
+Pass the API key as `--api-key` and the secret as `--api-secret`. The key travels in the `X-MBX-APIKEY` header and the
+query is signed with the secret. There is no passphrase.
+
+## Rate limits
+
+Binance meters weight across every endpoint of an API family, so the `binance` entry has one weight row per family and
+a cost rule per path. [Rate limits](/docs/guides/rate-limits#worked-example-the-binance-entry) walks through it.
+
+| Limit | Figure | Covers |
+| :-- | :-- | :-- |
+| `weight` | 2,160 a minute, 216 reserved for orders | `/fapi/` |
+| `spot_weight` | 5,400 a minute | `/api/v3/` |
+| `option_weight` | 400 a minute | `/eapi/` |
+| Perpetual sockets | 150 streams on each of up to 17 sockets | one frame per 250 ms, 32 streams a frame |
+| Spot sockets | 300 streams on up to 16 sockets | one frame per 300 ms; 240 connects per 5 minutes |
+| Option sockets | 200 streams on up to 12 sockets | one frame per 250 ms |
+
+An unlisted path costs 40. An order costs 1, a 100-level depth snapshot 5, the 24-hour ticker table 40 on futures and
+80 on spot. A 429, a 418 or an error code the adapter classes as rate-limited holds every limit for 1 s.
+
+## Testnet
+
+`--testnet` switches perpetuals to `testnet.binancefuture.com` (REST and WebSocket API) and
+`fstream.binancefuture.com` (streams), and spot to `testnet.binance.vision` and `stream.testnet.binance.vision`.
+Options share the futures testnet hosts.
+
+## Known limits
+
+- Spot is market data only. A spot order is refused with `binance spot is market data only`, and the spot balance pull
+  is not implemented.
+- Options: limit orders only, no amend, REST only.
+- Funding charges are read for perpetuals only.
+- Candle history is read for perpetuals (`/fapi/v1/klines`, 1,500 minutes a call) and spot (`/api/v3/klines`, 1,000 a
+  call).

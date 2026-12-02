@@ -1,36 +1,227 @@
 ---
 title: Shared memory
-description: How gateways and strategies exchange data without a broker, and which channel each kind of data uses.
+description: The segment a gateway owns, its header, the three kinds of channel inside it, their sizes and what a reader does when the writer goes quiet.
 ---
 
-A gateway writes into a shared-memory segment that it alone owns. Every reader maps that segment and reads it in place.
-There is no broker between them.
+A gateway publishes everything it knows through one memory-mapped file, called a segment, that it creates and alone
+owns. Readers map the file and read records in place; no broker or socket sits between them. This page describes the
+segment header, the seqlock table, the broadcast ring and the command ring as `libs/shm` implements them, with the
+capacities a gateway uses.
 
-Each kind of data uses a channel chosen by what losing a record would cost:
+## The segment
 
-| Data | Channel | Why |
+A gateway's segment is the file `shm/gw.<account>` in the runtime directory, for example `shm/gw.bybit-spot`. The
+runtime directory is `RAIKIRI_RUNTIME_DIR` when set, else `XDG_RUNTIME_DIR` with `/raikiri` appended, else
+`/tmp/raikiri-<uid>`. The file is created with mode `0600`, preallocated to 64 MiB and mapped shared. Because it is
+zeroed at creation, those 64 MiB are resident memory for every gateway.
+
+The first 4,096 bytes are the header. Channels follow, placed one after another at their natural alignment, and the
+header's directory records each channel's name, offset and size.
+
+| Header field | Type | Meaning |
 | :-- | :-- | :-- |
-| Quotes, depth, funding, greeks, venue positions | Table, newest value wins (seqlock) | Only the latest value matters, so a slow reader skips ahead |
-| Trades and order events | Broadcast ring that reports gaps | A missed fill would leave the book wrong, so an overrun is reported |
-| Order commands | One-way ring that never drops (SPSC) | A cancel has to arrive even under load |
+| `magic` | u64 | `0x5241494B53484D31`, the ASCII bytes `RAIKSHM1`. |
+| `abi_version` | u32 | Layout version. 16 in release 0.1.0. |
+| `channel_count` | u32 | Channels in the directory, at most 24. |
+| `layout_hash` | u64 | FNV-1a over the layout version, the channel count and every channel's name, offset and size. |
+| `creator_pid` | i32 | The owner's process id. |
+| `generation` | u64 | Set once at creation. `gatewayd` uses its monotonic clock at start, so every restart is a new generation. |
+| `state` | atomic u32 | `Init` while the owner is still placing channels, `Ready` after it publishes the directory. |
+| `heartbeat_ns` | atomic u64 | The owner's monotonic clock, stamped on every loop pass. |
+| `subscribe_refusals` | atomic u64 | Subscriptions the venue refused. |
+| `changes`, `sleepers` | atomic u32 each | The wake counter and the number of readers asleep on it. |
+| `channels[24]` | name (16 bytes), offset, size | The channel directory. |
+| `readers[32]` | 64 bytes each | Optional reader slots: process id, name, heartbeat, last sequence read. |
+
+### Creating and attaching
+
+The owner opens the path exclusively. If the file already exists, it maps the old header: when the magic matches and
+the recorded process is still running, creation fails with `AlreadyRunning`; otherwise the stale file is deleted and
+a new one is created. Only a dead process clears the path. A hung owner with a stale heartbeat still blocks takeover,
+because it may wake up and keep writing. On a clean exit the owner unmaps and deletes the file.
+
+A reader attaches in four checks, each with its own error: the magic (`BadMagic`), the layout version (`BadAbi`), the
+`Ready` state (`NotReady`) and the layout hash recomputed from the directory (`BadLayout`). It then opens channels by
+name and passes the size of the type it was compiled with; a different size is `SizeMismatch` and an unknown name is
+`NoSuchChannel`. A reader therefore cannot misread a segment written by a binary with a different record layout. It
+fails to attach instead.
+
+A reader may register in one of the 32 reader slots so that tools can list who is attached. Registration is optional:
+reading never needs a slot, and a full table only means the reader goes unlisted. A slot whose process has died is
+reclaimed by the next reader that asks.
+
+## Channels in a gateway segment
+
+Each kind of data gets the channel whose loss behaviour fits it.
+
+| Channel name | Kind | Capacity | Record | Written by |
+| :-- | :-- | :-- | :-- | :-- |
+| `catalogue` | append-only table | 4,096 | `Instrument` | gateway, at start |
+| `bbo` | seqlock table | 4,096 cells | `Bbo`, 56 bytes | gateway loop |
+| `depth` | seqlock table | 4,096 cells | `BookSnapshot`, up to 100 levels a side | gateway loop |
+| `funding` | seqlock table | 4,096 cells | `FundingUpdate`, 72 bytes | gateway loop |
+| `greeks` | seqlock table | 4,096 cells | `OptionGreeks`, 112 bytes | gateway loop |
+| `ticker_stats` | seqlock table | 4,096 cells | `TickerStats` | gateway loop |
+| `md_events` | broadcast ring | 65,536 | `MdEvent` (a trade), 64 bytes | gateway loop |
+| `exec_events` | broadcast ring | 65,536 | `OrderEvent`, 192 bytes | gateway loop |
+| `funding_charges` | broadcast ring | 4,096 | funding charge | account poller |
+| `fills` | broadcast ring | 8,192 | fill from trade history | account poller |
+| `positions` | seqlock table | 4,096 cells | venue position and pull time, 40 bytes | account poller |
+| `open_orders` | seqlock table | 1,023 rows and a marker cell | venue open order | account poller |
+| `balances` | seqlock table | 1 cell of up to 64 assets | balance snapshot | account poller |
+| `cmd_create` | SPSC ring | 4,096 | `OrderCmd`, 128 bytes | `strategyd` |
+| `cmd_cancel` | SPSC ring | 4,096 | `OrderCmd` | `strategyd` |
+| `order_intents` | SPSC ring | 4,096 | `OrderCmd` | `admind` |
+| `metrics` | one seqlock cell | 1 | venue clock offset and feed lag | gateway loop |
+| `margin_req`, `terms_req` | SPSC rings | 64 each | leverage and fee requests | `admind` |
+| `margin_rep`, `terms_rep` | broadcast rings | 64 and 256 | their answers | account poller |
+
+Every table is indexed by the instrument's symbol index, the low 32 bits of its `InstrumentId`, and the catalogue
+uses the same numbering. A gateway therefore carries at most 4,096 instruments; a record for a higher index is not
+written. See [Instruments and money](/docs/concepts/instruments).
+
+Every channel has exactly one writer. The two threads that write a gateway segment, the main loop and the account
+poller, never share a channel.
 
 ## Seqlock tables
 
-The writer bumps a sequence number, writes the record, and bumps it again. A reader copies the record and checks that
-the number did not change and is even. If it changed, the reader copies again. Readers never block the writer and the
-writer never waits for a reader.
+A seqlock is a lock-free way to publish a value that one writer overwrites and many readers copy. Each cell holds a
+32-bit version and the record as an array of 64-bit atomic words, aligned to a cache line. A `Bbo` and its version
+occupy exactly one 64-byte line.
+
+The writer increments the version to an odd number, stores the words, and stores the version plus two, which is even
+again. A reader loads the version, retries while it is odd, copies the words, and loads the version again. If the
+two loads match, the copy is consistent; if not, the writer got in between and the reader copies again. The writer
+never waits for anyone, and a reader's retry window is the handful of stores it takes to write one record.
+
+```cpp title="libs/shm/include/raikiri/shm/seqlock_table.hpp (excerpt)"
+[[nodiscard]] std::uint32_t read(T& out) const noexcept {
+    std::uint64_t dst[k_words];
+    for (;;) {
+        const auto v1 = version.load(std::memory_order_acquire);
+        if (v1 == 0) {
+            return 0;
+        }
+        if ((v1 & 1U) != 0) {
+            continue; // writer mid-flight; the window is a few stores
+        }
+        for (std::size_t i = 0; i < k_words; ++i) {
+            dst[i] = words[i].load(std::memory_order_relaxed);
+        }
+        std::atomic_thread_fence(std::memory_order_acquire);
+        if (version.load(std::memory_order_relaxed) == v1) {
+            std::memcpy(&out, dst, sizeof(T));
+            return v1;
+        }
+    }
+}
+```
+
+`read` returns the version it read, and zero means the cell has never been written. That return value distinguishes
+"the venue has said nothing about this instrument" from any real record. A reader that wants to know whether a cell
+changed, without copying it, compares `version_now()` against the version it saw last. `strategyd` scans the BBO and
+funding tables this way on each pass and only copies the cells that moved.
+
+A table keeps only the newest value. A reader that is slow, or that sleeps between passes, sees the latest quote and
+none of the ones it missed. That is the intended behaviour for quotes, depth, funding and greeks.
+
+A seqlock makes one cell atomic, not a group of cells. Two channels need more. Balances are written as one cell that
+holds the whole set. Open orders span many cells, so the writer clears a marker cell, writes the rows, and then
+writes the marker with the row count and the pull's timestamp; a reader accepts the table only when the marker is
+unchanged before and after and every row carries the same pull timestamp.
 
 ## Broadcast rings
 
-One writer, any number of readers, each with its own cursor. When a reader falls more than a ring's length behind, it
-is told how many records it missed. A gap in fills triggers reconciliation with the venue.
+A broadcast ring carries events that must not be silently skipped: trades, order events, fills and funding charges.
+It has one producer and any number of readers. The ring itself stores only a published count and the slots; each
+reader keeps its own cursor in its own memory, so readers cannot slow the producer or each other, and a reader that
+dies leaves nothing behind.
+
+Sequences start at 1. To publish sequence `s`, the producer writes `2s - 1` into the slot's version, copies the
+record, writes `2s`, then stores `s` as the published count. A reader expecting sequence `n` looks at slot
+`(n - 1) mod N`:
+
+- a version below `2n` means the record is not there yet, and the poll returns `Empty`;
+- exactly `2n` means it is there: the reader copies it and checks the version again;
+- above `2n`, or a change during the copy, means the producer has lapped the reader, and the poll returns `Overrun`.
+
+After an overrun the cursor has already jumped to the head of the ring, and `gap()` reports how many records were
+skipped. The reader is never handed a torn or reused record as if it were the one it asked for.
+
+What a gap means depends on the ring. `strategyd` treats an overrun on `exec_events` as a possibly missed fill: it
+stops sending new orders to that gateway until a reconciliation with the venue agrees, while cancels continue. An
+overrun on the trade ring only skips trades. With 65,536 slots, a reader has to fall that many events behind before
+either happens.
+
+A new reader starts at the head and sees only what is published after it attached. `rewind()` moves the cursor back
+by half the ring at most, which `strategyd` uses after a restart to pick up order events published while it was down.
 
 ## Command rings
 
-Single producer, single consumer, bounded. `submit` returns `std::expected<ClientOrderId, RejectReason>`, so a
-strategy always learns whether its order went down the ring.
+Orders travel the other way on single-producer, single-consumer rings. An SPSC ring is a bounded queue with one
+writer and one reader that never overwrites: when it is full, `try_push` returns an error and the producer decides
+what to do. `strategyd` reports that to the strategy as `RejectReason::VenueDown` and marks the order denied.
 
-## Versions
+The ring keeps the write index and the read index on separate 128-byte-aligned lines so the two sides do not contend
+for a cache line, and each side caches the other's index privately to avoid reading it on every operation.
 
-Each segment starts with a header holding a magic number and the layout version. Until 1.0 a minor release may change
-a layout, and its release notes say so.
+A gateway segment has three of these, each 4,096 commands deep. `cmd_create` carries new orders and amends,
+`cmd_cancel` carries cancels, and the gateway drains cancels first. `order_intents` carries hand orders from `admind`
+to `strategyd`.
+
+One producer per ring is a hard requirement of the data structure, so it is enforced with a lease: an advisory file
+lock on `shm/lease.<segment>.<role>` beside the segment. `strategyd` takes the strategy lease, which covers producing
+on `cmd_create` and `cmd_cancel` and consuming `order_intents`; `admind` takes the desk lease for producing intents.
+A second process asking for a held lease is refused and told the holder's process id. The kernel drops the lock when
+its holder exits or dies.
+
+## Waking a sleeping reader
+
+The header has a `changes` counter and a `sleepers` count for readers that prefer to sleep until the owner writes.
+The owner's `notify()` increments `changes` and, only when `sleepers` is non-zero, makes a futex wake call, so a
+notification with nobody asleep costs no system call. A reader calls `wait_changes()` with the counter value it last
+saw for up to eight segments at once. On Linux this uses `futex_waitv`, falling back to a single-word futex wait with
+a 1 ms cap on kernels without it. On macOS it is a sleep of at most 1 ms.
+
+In release 0.1.0 this mechanism is present in `libs/shm` but not used by the daemons: `gatewayd` does not call
+`notify()` and `strategyd` polls, sleeping 500 microseconds after a pass with no order work. Readers you write can
+poll the same way or use `wait_changes()` against an owner of your own that notifies.
+
+## When the writer goes quiet
+
+A reader decides whether the owner is alive from two facts in the header: the process `creator_pid` still exists,
+and `heartbeat_ns` is at most 200 ms behind the reader's monotonic clock. The comparison is false as soon as either
+fails. A false "dead" verdict only marks the venue down; it never corrupts anything.
+
+The mapping stays valid after the owner dies, since the file remains mapped even if it has been deleted. Tables keep
+their last values and rings their last events. Nothing in the data says they are old, which is why every record has
+`ts_init` and why consumers gate on it. A restarted gateway creates a new file with a new generation; a reader holding
+the old mapping must attach again and discard its cursors and instrument indexes.
+
+## Inspecting a segment
+
+The supported view of a segment is the admin API. `GET /v1/accounts` lists every attached gateway with `alive`, its
+generation, last heartbeat, instrument count and how many instruments have been quoted. `GET /v1/venues/metrics`
+shows the venue clock offset and feed lag from the `metrics` cell. See [Admin API](/docs/reference/admin-api).
+
+On disk, `ls` of the `shm` directory under the runtime directory shows one `gw.<account>` file per running gateway.
+The first eight bytes are the magic stored little-endian, so a hex dump shows `RAIKSHM1` reversed. Each gateway also
+writes its counters as JSON to `stats/<account>.json` in the runtime directory every 5 seconds.
+
+To read a segment from your own program, link `libs/shm`, call `SegmentClient::attach` with
+`gateway_segment_path(account)` and then `open_gateway_channels`, which returns pointers to every channel in the table
+above.
+
+## Limits
+
+- The capacities are compile-time constants. Changing one changes the layout and the layout version.
+- A table has no history and a ring has 65,536 events of it at most. Anything older is in the journal or nowhere.
+- Trades are not written to the gateway's journal, so a trade missed on the ring is not recoverable from raikiri's
+  own files. `candled` fills missing candle minutes from the venue's public history.
+- The format is native-endian and assumes every process on the host is built from the same source.
+
+## Related
+
+- [Architecture](/docs/concepts/architecture)
+- [Market data](/docs/concepts/market-data): the records in the tables and rings.
+- [Life of an order](/docs/concepts/order-path): what travels on the command and execution rings.

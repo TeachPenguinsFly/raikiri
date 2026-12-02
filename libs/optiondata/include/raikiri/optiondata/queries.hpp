@@ -63,8 +63,8 @@ private:
     mutable std::vector<OptionQuote> quotes_;
 };
 
-// prophet-fair asks for every coin's surface each 5 s; a refit each time was 40% of admind's cpu (2026-11-29), and a
-// smile does not move enough in 15 s to change a binary's fair value
+// a client polling every coin's surface each 5 s made the refit 40% of admind's cpu (2026-11-29); a smile does not
+// move enough in 15 s to matter
 inline constexpr std::uint64_t k_surface_refresh_ns = 15'000'000'000ULL;
 
 enum class Refit : std::uint8_t { Inline = 0, Background };

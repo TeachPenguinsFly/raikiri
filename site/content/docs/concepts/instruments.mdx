@@ -1,0 +1,184 @@
+---
+title: Instruments and money
+description: How raikiri identifies an instrument, maps venue symbols to one market list, and represents prices and sizes as integers.
+---
+
+An instrument is one tradable contract on one venue: BTCUSDT perpetual on Bybit, or a single Deribit option. This
+page covers the 64-bit instrument identifier, the two symbol spellings every instrument carries, asset classes, and
+the fixed-point types that hold prices, sizes and rates.
+
+## InstrumentId
+
+Every record that refers to an instrument carries an `InstrumentId`, one 64-bit integer packed from three parts:
+
+```txt
+bits 63..56   venue        VenueId, 8 bits
+bits 55..48   market       MarketType, 8 bits: Spot, Perp, Future, Option
+bits 47..32   reserved
+bits 31..0    symbol       SymbolId, a dense index within the gateway's catalogue
+```
+
+The venue and market in the top 16 bits are the routing key: `strategyd` finds the gateway for an order from them
+alone. The pair is also what an account is. `AccountId` is a venue and a market type, written `bybit` for perpetuals
+and with a suffix otherwise, such as `bybit-spot` or `deribit-opt`.
+
+`VenueId` values are fixed for good. The number is inside every `InstrumentId` and every journal record, so a venue
+that is removed keeps its number as a retired entry and the number is never reused.
+
+### The symbol index is not stable
+
+`SymbolId` is assigned when a gateway loads the venue's catalogue: the first instrument accepted gets 0, the next 1,
+and so on. That makes it a direct index into the shared-memory tables, which is why a lookup costs nothing. It also
+means the index is only meaningful within one run of one gateway, called a generation. If the venue delists a
+contract, every later instrument shifts down by one at the next restart.
+
+Three consequences follow, and the code handles each:
+
+- Anything that outlives a gateway run stores the venue's own symbol text beside the id. Position and PnL records in
+  the journal do this.
+- The catalogue is journaled on every start with the gateway's generation, and the `instruments` table in PostgreSQL
+  is keyed by instrument id and generation with a validity window, so a historical id can be resolved to the symbol
+  it meant at the time.
+- A reader of a segment adopts the gateway's numbering from the `catalogue` channel. It does not compute ids itself.
+
+A gateway's tables hold 4,096 instruments. A catalogue larger than that does not fit one gateway.
+
+## Symbols
+
+An instrument has two names.
+
+`exchange_symbol` is the venue's own spelling on the wire, such as `BTCUSDT` on Bybit. It
+is what the gateway uses to match incoming frames and to place orders. Within one gateway the lookup from an exchange
+symbol to an instrument refuses to guess: a symbol that is missing, or that appears in more than one market type,
+resolves to nothing. Loading two instruments with the same symbol in the same market is rejected.
+
+`local_symbol` is the venue-neutral name, `BTC/USDT`. Adapters build it from the base and quote assets the venue
+states for the instrument, passing each through an alias table so that one asset has one code everywhere, and joining
+them with a slash. The separator matters: without it `BTC` + `USDT` and `BTCU` + `SDT` would collide. A catalogue row
+that does not state both assets is dropped by the adapter. Canonical names exist for spot and perpetual instruments
+only. Dated futures and options keep the venue's symbol as their local symbol.
+
+The local symbol is how the same market on different venues ends up on one row of the terminal's market list and one
+chart. Both names are at most 24 characters.
+
+```cpp title="libs/venues/bybit/src/types/map.cpp (excerpt)"
+InstrumentBase base{};
+base.id = InstrumentId::make(VenueId::Bybit, market, SymbolId{0});
+base.exchange_symbol = *symbol;
+// rows without a stated pair are dropped
+const auto canonical = canonical_symbol(wire.base_coin, wire.quote_coin);
+if (!canonical.has_value()) {
+    return std::nullopt;
+}
+base.local_symbol = *canonical;
+base.tick_size = *tick;
+base.lot_size = *lot;
+```
+
+The adapter leaves the symbol index at zero. The gateway's instrument table assigns the real one when the instrument
+is added.
+
+## Asset classes
+
+Perpetuals are no longer only on crypto. Several venues list contracts on equities, indexes, commodities and
+currencies, often under their own ticker. Each instrument therefore carries an `asset_class` (`Crypto`, `Equity`,
+`Index`, `Commodity`, `FX`, or `Unknown`) and an `underlying`, a venue-neutral key within that class such as `TSLA` or
+`XAU`.
+
+Classification runs in three steps: a curated table of known venue and symbol pairs first, then the adapter's own
+reading where the venue's catalogue states a class, then a default of crypto. Listings that come from a third-party
+deployer on a venue, which carry a prefix in their name, never take the default. An unknown class pairs with nothing,
+not even another unknown.
+
+Cross-venue matching keys on `asset_key`, which reads like `equity:TSLA`, and on `market_key`, which adds the quote
+currency with USDT and USDC folded together, like `equity:TSLA/USD*`. An inverse contract's key ends in `-INV` so it
+never pairs with a linear one.
+
+## What an instrument carries
+
+All four instrument kinds share a base record. The gateway loads it once at start; fee tiers and margin tiers that
+change with the account are read separately.
+
+| Field | Type | Meaning |
+| :-- | :-- | :-- |
+| `id` | `InstrumentId` | As above. |
+| `local_symbol`, `exchange_symbol` | text, 24 | The two names. |
+| `kind` | `Linear`, `Inverse`, `Unknown` | What `contract_value` counts. Linear: base units per contract, PnL in the quote asset. Inverse: quote units per contract, PnL in the base asset. |
+| `asset_class`, `underlying` | enum, text 15 | Classification. |
+| `tick_size` | `FixedE9` | The price step. |
+| `lot_size` | `FixedE9` | The size step. |
+| `min_notional` | `FixedE9` | The venue's minimum order value. |
+| `contract_value` | `FixedE9` | Units per contract. |
+| `maker_fee`, `taker_fee` | `FixedE9` | Fee rates from the venue's schedule. |
+| `ts_loaded` | nanoseconds | When the catalogue was read. |
+
+A perpetual adds the funding interval in seconds and the venue's funding rate cap and floor where it publishes them.
+A dated future adds its expiry. An option adds strike, expiry, put or call, and two unit markers that say whether the
+venue counts premium and greeks in the quote currency or in the underlying coin.
+
+An instrument whose record is left zeroed, with an unknown contract kind, fails validation and is not loaded.
+
+## Ticks and lots
+
+A tick is the smallest price increment an instrument allows, and a lot the smallest size increment. raikiri stores a
+price as a whole number of ticks and a size as a whole number of lots. With a tick of 0.1, the price 64250.5 is
+642,505 ticks. With a lot of 0.001, the size 0.25 is 250 lots.
+
+The conversion is exact or it fails. `price_to_ticks` and `qty_to_lots` return an error when the value is not a
+multiple of the step (`NotAMultiple`), when the instrument has no step (`ZeroStep`) or when the value is undefined.
+Nothing on the market-data or order path rounds a venue's number. A price off the tick grid means the venue changed a
+filter since the catalogue was loaded, and rounding would hide that. For an order book built from deltas, one such
+level invalidates the whole book until the next snapshot.
+
+Integer ticks and lots make comparison and arithmetic exact and cheap: a spread is a subtraction, a level is an array
+index, and two prices are equal when their integers are. The cost is that a tick count means nothing without its
+instrument. Converting back with `ticks_to_price` and `lots_to_qty` happens at the edges: logs, the HTTP API, SQL.
+
+## Fixed-point types
+
+Four integer types cover every number, each a distinct C++ type over an `int64` so the compiler refuses to add a
+price to a quantity.
+
+| Type | Unit | Used for |
+| :-- | :-- | :-- |
+| `PriceTicks` | the instrument's tick | Prices: bid, ask, fill price, mark price, strike. |
+| `QtyLots` | the instrument's lot | Sizes: order quantity, fill quantity, position. |
+| `FixedE9` | 10⁻⁹ | Decimals that are not on an instrument's grid: tick and lot sizes themselves, fees, funding rates, greeks, PnL amounts. |
+| `FixedE6` | 10⁻⁶ | 24-hour quote turnover, which overflows 64 bits at nine decimals on a busy contract. |
+
+All four share three behaviours.
+
+The smallest `int64` value is reserved as "undefined". A field that defaults to it has not been set, and a one-sided
+book has an undefined ask, not a zero ask. Code that averages a bid and an ask checks both for undefined first.
+
+Addition, subtraction and scaling check for overflow and abort the process on it. A wrapped price would be a wrong
+order; a crash is a restart.
+
+Notional, the product of a price and a size, is computed in 128 bits (`Notional128`, `mul_div`), since two 64-bit
+factors do not fit in 64.
+
+Parsing is strict by default. `parse_decimal_e9` rejects a number with more than nine fractional digits instead of
+truncating it. Looser parsers exist for specific fields and say so in their names: one for rates that truncates
+below 10⁻⁹, one for balances, and `parse_steps`, which converts a decimal string straight to a count of steps and
+refuses a remainder unless asked to drop it.
+
+## In the journal and the database
+
+Journal records store prices and sizes as the same tick and lot integers, and rates and fees as `FixedE9`. Since ticks
+need an instrument to be read, the instrument catalogue is journaled too. PostgreSQL columns keep the integers
+(`price_ticks`, `qty_lots`, `fee_e9`) and the `instruments` table holds the steps for converting them. Candle prices
+and volumes are stored as decimals scaled by 10⁹, already converted.
+
+## Limits
+
+- 64-bit ticks bound a price at about 9.2 × 10¹⁸ ticks. No listed instrument approaches that; an intermediate product
+  can, which is what the 128-bit helpers are for.
+- A venue that quotes a tick finer than 10⁻⁹ cannot be represented, since the tick size itself is a `FixedE9`.
+- Canonical symbols depend on the venue stating base and quote assets and on the alias table. An asset renamed by one
+  venue and not yet aliased shows up as a separate market.
+
+## Related
+
+- [Market data](/docs/concepts/market-data): the records that use these types.
+- [Shared memory](/docs/concepts/shared-memory): the tables indexed by `SymbolId`.
+- [Venues](/docs/venues): what each venue lists.
