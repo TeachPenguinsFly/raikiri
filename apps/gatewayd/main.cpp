@@ -171,12 +171,16 @@ public:
             raikiri::gatewayd::LatencyMeter& latency)
         : venue_{venue}, ch_{channels}, journal_{&journal}, latency_{&latency} {}
 
+    // readers asleep on the segment are woken after a quote, a trade or an order event
+    void wake_through(raikiri::shm::SegmentOwner& owner) noexcept { owner_ = &owner; }
+
     void on_bbo(const raikiri::Bbo& bbo) noexcept override {
         ++counts_.bbo;
         const auto idx = bbo.instrument.symbol().raw;
         if (idx < raikiri::shm::k_bbo_cells) {
             ch_.bbo->write(idx, bbo);
             priced_ns_[idx] = std::max<std::uint64_t>(bbo.ts_init.ns, 1);
+            wake();
         }
         latency_->published(raikiri::gatewayd::Channel::Bbo, bbo.ts_event, bbo.ts_init);
     }
@@ -207,6 +211,7 @@ public:
         event.ts_init = trade.ts_init;
         event.venue_seq = ++md_seq_;
         ch_.md_events->publish(event);
+        wake();
         latency_->published(raikiri::gatewayd::Channel::Trades, trade.ts_event, trade.ts_init);
     }
 
@@ -334,6 +339,7 @@ public:
             pending_ = {};
         }
         ch_.exec_events->publish({event});
+        wake();
         latency_->order_event(event);
         (void)raikiri::schema::append_msg<msgs::OrderEventMsg>(*journal_, event.ts_init.ns, [&](auto m) {
             namespace jt = raikiri_journal::types;
@@ -410,8 +416,15 @@ public:
 private:
     static constexpr std::uint64_t k_depth_window_ns = 10'000'000ULL;
 
+    void wake() noexcept {
+        if (owner_ != nullptr) {
+            owner_->notify();
+        }
+    }
+
     raikiri::VenueId venue_;
     raikiri::shm::GatewayChannels ch_;
+    raikiri::shm::SegmentOwner* owner_{nullptr};
     raikiri::journal::JournalWriter* journal_;
     raikiri::gatewayd::LatencyMeter* latency_;
 
@@ -1046,6 +1059,7 @@ int main(int argc, char** argv) {
     introspect::LatencyBook feed_latency;
     gatewayd::LatencyMeter latency{feed_latency, clock};
     ShmSink sink{venue, *channels, *journal_writer, latency};
+    sink.wake_through(*owner);
 
     venues::sim::register_adapter();
     venues::bybit::register_adapter();
@@ -1605,10 +1619,11 @@ int main(int argc, char** argv) {
 
     const auto t_end = duration_s != 0 ? clock.mono() + duration_s * 1'000'000'000ULL : MonoNanos{~0ULL};
     std::uint64_t flush_due = 0;
-    // spin while commands arrive, then park; without credentials wait in the reactor instead
+    // spin while commands arrive, then wait in the reactor: briefly where orders are taken, longer without credentials
     // 5 ms timeout keeps binance depth seeding (25 ms) and htx subscribe pacing (20 ms) at their rate
     constexpr std::uint32_t k_spin_passes = 64;
-    constexpr std::uint64_t k_park_ns = 1'000'000;
+    constexpr std::uint32_t k_park_ms = 1;
+    constexpr std::uint64_t k_park_ns = k_park_ms * 1'000'000ULL;
     constexpr std::uint32_t k_wait_ms = 5;
     std::uint32_t idle_passes = 0;
     constexpr std::uint64_t k_stats_every_ns = 5ULL * 1'000'000'000ULL;
@@ -1757,7 +1772,11 @@ int main(int argc, char** argv) {
         idle_passes = commands != 0 ? 0 : idle_passes + 1;
         if (idle_passes > k_spin_passes) {
             if (can_trade) {
-                std::this_thread::sleep_for(std::chrono::nanoseconds{k_park_ns});
+                // a frame is handled as it arrives; the command rings are read at least this often
+                const auto asleep = clock.mono();
+                if (adapter->data->wait(k_park_ms) == 0 && clock.mono().ns - asleep.ns < k_park_ns / 2) {
+                    std::this_thread::sleep_for(std::chrono::nanoseconds{k_park_ns});
+                }
             } else {
                 adapter->data->wait(k_wait_ms);
             }

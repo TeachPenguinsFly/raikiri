@@ -1457,7 +1457,7 @@ constexpr std::uint64_t k_snapshot_max_age_ns = 90ULL * 1'000'000'000ULL;
 constexpr std::uint64_t k_recon_read_interval_ns = 5ULL * 1'000'000'000ULL;
 // a pass with no order-path work sleeps this long, so market data is read in batches at most this late: venues move
 // in milliseconds, while a pass over every bbo cell costs tens of microseconds and back to back holds a whole core
-constexpr auto k_idle_sleep = std::chrono::microseconds{500};
+constexpr std::uint64_t k_idle_wait_ns = 500'000;
 
 void journal_break(raikiri::journal::JournalWriter& journal,
                    raikiri::VenueId venue,
@@ -2418,10 +2418,17 @@ int main(int argc, char** argv) {
     bool parents_resumed = false;
     std::vector<OrderEvent> crossing_events;
     crossing_events.reserve(1024);
+    std::vector<shm::SegmentClient::Awaited> awaited;
+    awaited.reserve(gateways.size());
     while (!g_stop.load(std::memory_order_relaxed) && clock.mono() < t_end) {
         if (const auto now = clock.wall(); now.ns - last_short_check.ns >= k_short_check_ns) {
             last_short_check = now;
             ctx.check_short_greeks(now);
+        }
+        // read before the scan: a gateway that publishes during it has moved past this count, and the wait returns
+        awaited.clear();
+        for (const auto& gw : gateways) {
+            awaited.push_back({.client = &gw.client, .seen = gw.client.changes()});
         }
         // desk intents drain first, then verdicts on every gateway, then market data
         bool order_work = false;
@@ -2815,7 +2822,9 @@ int main(int argc, char** argv) {
             break;
         }
         if (!order_work) {
-            std::this_thread::sleep_for(k_idle_sleep);
+            // woken by the first eight gateways' quotes, trades and order events; timers, intents and the rest of the
+            // gateways are met at the old interval
+            shm::SegmentClient::wait_changes(awaited, k_idle_wait_ns);
         }
     }
     shutdown.request_stop();

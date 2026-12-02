@@ -26,3 +26,7 @@ add_executable(client_path client_path.cpp)
 target_include_directories(client_path PRIVATE ${PROJECT_SOURCE_DIR}/tests/clientapi)
 target_link_libraries(client_path
   PRIVATE benchmark::benchmark raikiri::clientapi raikiri::log raikiri::net raikiri::warnings)
+
+add_executable(feed_age feed_age.cpp)
+target_link_libraries(feed_age
+  PRIVATE raikiri::domain raikiri::shm raikiri::warnings)
