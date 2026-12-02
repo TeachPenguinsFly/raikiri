@@ -21,7 +21,7 @@
   <a href="#quick-start">Quick start</a> ·
   <a href="#venues">Venues</a> ·
   <a href="ARCHITECTURE.md">How it works</a> ·
-  <a href="docs/README.md">Documentation</a>
+  <a href="https://teachpenguinsfly.github.io/raikiri/">Documentation</a>
 </p>
 
 <p align="center">
@@ -91,7 +91,7 @@ The terminal opens at <http://127.0.0.1:5173>. Market data needs no API keys.
 ## Learn more
 
 - [How it works](ARCHITECTURE.md): processes, shared memory, the order path, speed
-- [Documentation](docs/README.md): writing a strategy, the client API, running gateways, configuration, adding a venue
+- [Documentation](https://teachpenguinsfly.github.io/raikiri/docs/): writing a strategy, the client API, running gateways, configuration, adding a venue
 - [Client SDKs](sdk/python/README.md): Python and C++, with [examples](examples/README.md)
 
 ## License
