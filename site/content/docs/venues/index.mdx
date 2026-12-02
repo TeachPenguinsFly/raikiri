@@ -1,10 +1,10 @@
 ---
 title: Venues
-description: The 43 venues raikiri connects to, their markets and whether it can trade on them.
+description: The 43 venues raikiri connects to, their markets and what each adapter supports.
 ---
 
-43 venues: spot on 29, perpetual futures on 40, dated futures on 1 and options on 6. raikiri can send orders to 24 of
-them, over WebSocket on 8. The name in the first column is what `gatewayd --venue` and `make up VENUES=` take.
+43 venues: spot on 29, perpetual futures on 40, dated futures on 1 and options on 6. The adapters of 24 have order entry,
+over WebSocket on 8, and live trading on them is part of [raikiri Pro](/docs/pro). The name in the first column is what `gatewayd --venue` and `make up VENUES=` take.
 
 | Venue | Custody | Markets | Order entry | WS orders | Private stream | Funding ledger |
 | :-- | :-: | :-- | :-- | :-: | :-- | :-: |
@@ -56,5 +56,5 @@ them, over WebSocket on 8. The name in the first column is what `gatewayd --venu
 come from a periodic check of the account. **Funding ledger**: raikiri reads the funding the venue actually charged;
 without it, funding is not counted in profit and loss.
 
-The table shows what is written, not what has been proven. Start each venue with the smallest order it allows. A venue
+The table shows what is written, not what has been proven on real accounts. A venue
 you need is missing? [Add it](/docs/guides/add-venue).

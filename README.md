@@ -7,7 +7,7 @@
 
 <p align="center">
   Open-source trading for crypto exchanges, centralised and on-chain.<br>
-  Live market data, order execution and a terminal for every venue, in one place.
+  Live market data, strategies on paper and a terminal for every venue, in one place.
 </p>
 
 <p align="center">
@@ -30,12 +30,13 @@
 
 ## What it does
 
-- Market data and order execution for 43 crypto venues through one interface.
+- Market data for 43 crypto venues through one interface.
+- Strategies run locally on paper, against a simulated exchange. Live execution is offered and supported only in
+  [raikiri Pro](https://teachpenguinsfly.github.io/raikiri/docs/pro/).
 - A web terminal: one chart with every venue's price, quotes side by side, single or merged order books.
 - One market list across spot, perpetuals and options.
 - Candle history from one minute to one day, kept in PostgreSQL.
 - An options desk over Deribit, OKX, Bybit, Binance, Gate and Derive, with smile and term structure.
-- An order router that splits an order across venues by price after fees, plus TWAP and VWAP.
 - Strategies are C++ classes reading market data from shared memory on the same machine.
 - A risk check on every order and per-venue request budgets below the rate limits.
 - Python and C++ SDKs, a web API with an OpenAPI spec, Prometheus metrics.

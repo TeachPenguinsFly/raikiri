@@ -16,8 +16,7 @@ it covers spot, perpetuals, options and order entry in about 5,000 lines. Market
 4. **Register the venue**: an id in `libs/domain`, a capability row in `libs/exec/src/caps.cpp`, its
    `register_adapter()`, and the call to it in `apps/gatewayd/main.cpp`. Add it to the CMake files.
 5. **Add its rate limits** to `config/venues.yaml`, at about 90% of the published figures.
-6. **Add order entry** if you need it, and test it on a real account with the smallest size the venue allows.
-7. **Update the venue table** with `scripts/venue_table.py --write`.
+6. **Update the venue table** with `scripts/venue_table.py --write`.
 
 ## What a good adapter gets right
 

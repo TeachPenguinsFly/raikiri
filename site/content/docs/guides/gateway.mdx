@@ -1,6 +1,6 @@
 ---
 title: Run a gateway
-description: Connect one venue and market, add keys for trading and stay inside the venue's rate limits.
+description: Connect one venue and market and stay inside its rate limits.
 ---
 
 A gateway is one `gatewayd` process for one venue and one market. `make up` starts them for you; on a server you start
@@ -24,27 +24,15 @@ usually means the venue changed or stopped that stream.
 
 An unknown flag is ignored without a message, so check the spelling if one seems to do nothing. `--help` lists the rest.
 
-## Add keys
+## Trading
 
-Pass references, never values, since anyone on the machine can read a command line:
-
-```sh
-gatewayd --venue=okx --market=perp \
-         --api-key=env:OKX_KEY \
-         --api-secret=file:/run/secrets/okx_secret \
-         --passphrase=op://trading/okx/passphrase
-```
-
-`env:`, `file:`, `exec:` and `op://` (1Password) are supported. OKX, Bitget, KuCoin, Coinbase, WEEX, BloFin and ApeX also need
-`--passphrase`. Give the key trading rights only, not withdrawals.
-
-With keys the gateway sends orders, listens to the private stream and checks the account with the venue about every 30
-seconds. Without keys it serves market data only and rejects orders.
+This guide covers market data, which needs no keys. Sending orders to real accounts, with key handling and
+reconciliation, is part of [raikiri Pro](/docs/pro).
 
 ## Rate limits
 
 Exchanges answer a burst of requests with a ban of your IP address, and that takes down every gateway on it.
-`config/venues.yaml` keeps each venue below its limits and holds back room for orders.
+`config/venues.yaml` keeps each venue below its limits.
 
 <Callout type="warn" title="Check the first lines of the log">
 Without a valid `venues.yaml` the gateway still starts, and no limits apply to any venue. It logs `running unlimited`.

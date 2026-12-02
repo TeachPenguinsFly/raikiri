@@ -1,12 +1,12 @@
 ---
 title: Client API
-description: Trade from Python, C++ or another machine through signed API keys.
+description: Try the signed API from Python or C++ on a paper market.
 ---
 
-`apid` lets a program on another machine trade through your raikiri. Each client has its own key with its own
-permissions, accounts and symbols, and its orders pass the same [risk checks](/docs/concepts/risk) as everyone's.
+`apid` is the signed API that programs use to place orders and follow them. The open framework runs it against a paper
+market. Connecting it to real accounts is part of [raikiri Pro](/docs/pro).
 
-## Try it without a venue
+## Start the paper market
 
 The paper deployment runs the real `apid` in front of a made-up market. No money and no exchange are involved.
 
@@ -37,35 +37,6 @@ The [C++ SDK](https://github.com/TeachPenguinsFly/raikiri/tree/master/sdk/cpp) h
 are exact decimals in both. The
 [examples](https://github.com/TeachPenguinsFly/raikiri/tree/master/examples) cover streams, TWAP, smart routing, an
 option chain and a market maker, in both languages.
-
-## Give a client access
-
-1. Draw a secret with `apid --new-secret` and save it to a file only `apid` can read.
-2. Describe the key. The file refers to the secret and never contains it:
-
-```json title="client-keys.json"
-{
-  "keys": [
-    {
-      "id": "acme-1",
-      "client_id": "acme",
-      "secret": "file:/etc/raikiri/client-secrets/acme-1",
-      "permissions": ["read", "trade"],
-      "accounts": ["binance"],
-      "symbols": ["BTC/*"]
-    }
-  ]
-}
-```
-
-3. Start it next to `admind`:
-
-```sh
-apid --keys client-keys.json --state-dir /var/lib/raikiri/apid
-```
-
-`apid` listens on `127.0.0.1:8900` and speaks plain HTTP, so put a TLS proxy in front of it. Clients can trade when
-`strategyd` runs with `--port` and `admind` with `--upstream strategyd=<port>`. Order history also needs PostgreSQL.
 
 ## Know before you use it
 

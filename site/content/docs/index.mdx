@@ -3,9 +3,9 @@ title: Overview
 description: One C++ framework for market data and trading on 43 crypto venues.
 ---
 
-raikiri connects to 43 crypto venues, centralised and on-chain, and gives your code one way to read their prices and
-send orders to them. You write a strategy in C++, or trade from Python or C++ on another machine. A web terminal shows
-every venue's price for a market on one chart.
+raikiri connects to 43 crypto venues, centralised and on-chain, and gives your code one way to read their prices. You
+write a strategy in C++ and run it locally on paper, against a simulated exchange. A web terminal shows every venue's
+price for a market on one chart. Live trading is part of [raikiri Pro](/docs/pro).
 
 ![The raikiri terminal: one market's chart with every venue's price, the venues side by side and the order book](/img/terminal.png)
 
@@ -13,29 +13,30 @@ every venue's price for a market on one chart.
 
 Prices, order books, trades and funding arrive in the same format from every venue, and reading them needs no API keys.
 
-Every order, from a strategy, a person or an API client, passes the same risk checks before it can reach a venue, and
-nothing new is sent until you declare how much capital the desk has. raikiri also compares its positions with what the
-venue reports and stops opening new orders there when the two disagree.
+A strategy runs through the same order path and risk checks as live trading, with a simulated exchange at the other end.
+No account, key or money is involved.
 
 Each venue and market runs in its own process, so when an exchange drops a socket or bans an address the others keep
-running. It all runs on your machine, and your keys stay where you keep them.
+running. It all runs on your machine.
 
 ## Pick a path
 
 | You want to | Start here |
 | :-- | :-- |
 | see live prices | [Quickstart](/docs/start/quickstart) |
-| run a strategy next to the market data | [Write a strategy](/docs/guides/strategy) |
-| trade from Python or another machine | [Client API](/docs/guides/client-api) |
-| split a large order across venues | [Order routing](/docs/concepts/routing) |
+| run a strategy on paper | [Write a strategy](/docs/guides/strategy) |
+| try the API from Python or C++ | [Client API](/docs/guides/client-api) |
 | check that your venue is supported | [Venues](/docs/venues) |
+| trade live | [raikiri Pro](/docs/pro) |
 
 ## Is it ready
 
-Version 0.1.0 is the first stable release. Market data runs on all 43 venues and order entry is written for 24, but not
-every order path has run against a real account. Place and cancel one small order on a venue before you trust it.
+Version 0.1.0 is the first stable release, and market data runs on all 43 venues.
 
-raikiri has no backtesting engine and runs on one machine, without failover. The API may change in any minor release
+Live execution is offered and supported only with Pro. The source in this repository includes the order-entry code of 24
+adapters. We do not document or support running it against a real account.
+
+The open framework has no backtesting engine and runs on one machine, without failover. The API may change in any minor release
 before 1.0.
 
 The licence is LGPL-3.0: a strategy that links raikiri can stay closed source, and changes you distribute to raikiri

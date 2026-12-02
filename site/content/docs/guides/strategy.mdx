@@ -1,6 +1,6 @@
 ---
 title: Write a strategy
-description: A strategy is a C++ class. Write one, compile it into strategyd and run it on the simulated venue.
+description: A strategy is a C++ class. Write one, compile it into strategyd and run it on paper.
 ---
 
 A strategy overrides the callbacks it needs and trades through `Context`. All strategies run on one thread, so you need
@@ -71,8 +71,7 @@ build/dev-asan/apps/strategyd/strategyd --gateway=sim --strategy join-bid --dura
 The shipped risk limits allow orders up to 20 and one simulated BTC lot is worth about 50, so give `join-bid` its own
 entry in [`config/risk.yaml`](/docs/concepts/risk) first.
 
-For a real venue, start a [gateway with keys](/docs/guides/gateway), pass its name in `--gateway`, and declare the desk's
-capital. `--duration` defaults to 10 seconds.
+To run it on live accounts, see [raikiri Pro](/docs/pro). `--duration` defaults to 10 seconds.
 
 ## Callbacks
 

@@ -15,10 +15,10 @@ Everything else reads it from there.
 
 | Program | Job |
 | :-- | :-- |
-| `gatewayd` | holds one venue's connections for one market, publishes prices, sends orders |
+| `gatewayd` | holds one venue's connections for one market and publishes its prices |
 | `strategyd` | runs strategies, checks every order, tracks orders and positions |
 | `admind` | local HTTP and WebSocket API behind the terminal |
-| `apid` | signed API for programs on other machines |
+| `apid` | signed API for programs |
 | `persisterd`, `candled` | copy journals into PostgreSQL and keep one-minute candles |
 
 ## Why one process per venue
