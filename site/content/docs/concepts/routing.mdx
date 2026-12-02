@@ -1,264 +1,47 @@
 ---
 title: Order routing
-description: How joe, the order router inside strategyd, turns one parent order into child orders across venues and over time.
+description: How one large order becomes many small ones across venues and over time.
 ---
 
-joe is the order router in `libs/joe`. It runs inside `strategyd` as a strategy instance, takes a parent order (an
-instruction such as "buy 2 BTC over ten minutes") and works it as child orders, ordinary orders that each go to one
-venue. This page covers the route planner, the algorithms and their parameters, the life of a parent, the HTTP
-routes and what joe does not do.
+`joe` is the order router inside `strategyd`. You give it a parent order, such as "buy 2 BTC over ten minutes", and it
+works it as child orders on the venues that are running. Each child passes the [risk checks](/docs/concepts/risk).
 
 ![One order split across four venues](./routing.svg)
 
-## Turn joe on
+## How the split is made
 
-Start `strategyd` with `--joe <strategy id>` and a control port:
+Every price level on every venue is ranked by what it costs after that venue's taker fee, so a slightly worse quote with
+a lower fee can win. Each venue's share is rounded to whole lots and dropped if it is below the venue's minimum. A child
+carries a limit at the deepest price it was planned for: if the book moves away, it fills less instead of paying more.
+
+## Algorithms
+
+| `algo` | What it does |
+| :-- | :-- |
+| `sor` | takes liquidity across venues at once |
+| `twap`, `vwap` | slices over a time window, evenly or by a volume curve |
+| `pov` | follows a share of traded volume |
+| `iceberg`, `pegged` | rests one order, showing part of the size or following the price |
+| `stop`, `take_profit`, `trailing_stop` | waits for a price, then trades |
+
+## Start one
 
 ```sh
 strategyd --gateway=binance --gateway=bybit --joe 9 --port 8790 --duration 86400
 ```
 
-The flag creates a strategy instance of type `joe` under that id and marks it as the executor, the one instance
-allowed to place orders on behalf of other books. Zero, the default, leaves joe off, and every `/v1/joe/` route then
-answers 503. The routes are served on `strategyd`'s control port, and `admind` forwards `/v1/joe/` to the upstream
-named `strategyd` (`admind --upstream strategyd=<port>`).
+`--joe` turns the router on under that strategy id. Start `admind` with `--upstream strategyd=8790`, and parents can be
+started from the terminal, with `POST /v1/joe/parents`, or from an SDK:
 
-joe sees only the gateways its `strategyd` is attached to. A venue with no attached gateway is not routed to.
+```python
+algo = client.algos.twap("BTC/USDT", "buy", qty="0.2", horizon_s=600, slices=20)
+```
 
-## Parents and children
+A parent can be paused, resumed and cancelled, and reports its average price and slippage against the price on arrival.
 
-A parent names a venue-neutral symbol (the catalogue's `local_symbol`, such as `BTC/USDT`), a market (`perp` or
-`spot`), a side and a size. The size is `qty` in the base asset or `notional` in the quote asset, one of the two. A
-notional becomes a quantity at the arrival mid, the mid of the best bid and best ask across venues at the moment the
-parent starts.
+## Know before you use it
 
-Every child is submitted through the same path as a strategy's order, so it passes the duplicate check and the
-[risk gate](/docs/concepts/risk). A child books to the parent's `book`. With no book named, that is the operator's
-own `manual:<login>` book through `admind`, or joe's own book on `strategyd`'s port. Each child carries its parent's
-id, so `GET /v1/orders?parent=<id>` lists them, and the parent's `external_ref` if one was given. Each child also
-gets its own `repeat_key`, built from the parent id and the child's ordinal, so equal slices are not refused as
-duplicates while a true resend of one slice still is.
-
-A parent moves through six states:
-
-| Status | Meaning |
-| :-- | :-- |
-| `pending` | Created, waiting for a venue to quote the listing. |
-| `working` | Sending children on its schedule. |
-| `paused` | Children cancelled, schedule held. |
-| `done` | Filled, or nothing left that is a whole lot anywhere. |
-| `cancelled` | Cancelled by a person or by an `oco` sibling. |
-| `failed` | Could not go on. `reason` says why. |
-
-A fill is booked in any state, so one that lands after a cancel still counts.
-
-## The route planner
-
-For each batch of children, joe asks its market view for the side of every venue's book a taker would hit, best
-first, and plans a split. A venue is in the view when an attached gateway lists a linear instrument with the parent's
-symbol and market, the venue adapter takes orders for that market over a WebSocket or FIX order session, and its book
-is fresh. Depth comes from the gateway's depth cell, or the BBO cell when there is no depth, and a book older than
-5 s is not routed to. The list of instruments behind a symbol is refreshed every 60 s.
-
-The plan is built in four steps.
-
-1. Every price level of every venue becomes one piece, priced after the venue's taker fee. A buy costs
-   `price × (1 + fee)` and a sell earns `price × (1 − fee)`. Levels beyond the parent's `limit` are left out.
-2. The pieces are sorted by that effective price and the quantity is allocated down the list. This is where a venue
-   with a slightly worse quote and a lower fee can win.
-3. Each venue's allocation is rounded down to whole lots (a lot is the venue's size increment for the instrument,
-   which differs between venues). A venue whose allocation would be worth less than its minimum notional gets
-   nothing.
-4. Rounding and minimums leave a remainder. It is handed out in whole lots to whichever venue offers the cheapest
-   next unit after fees and still clears its minimum. What no venue can take in whole lots within the limit stays
-   unrouted and is tried again on the next batch.
-
-Each leg of the plan becomes one IOC limit order (immediate-or-cancel: it takes what it can and the rest is
-discarded). Its limit price is the deepest level the leg was planned to reach on that venue. If the book moves
-between the read and the venue's matching, the order cannot walk further than planned; it fills less instead.
-
-Two caps apply to each child after planning:
-
-| Parameter | Default | Effect |
-| :-- | :-- | :-- |
-| `max_child_notional` | 20 | The most one child may be worth in the quote asset. A leg is cut to the whole lots that fit. The default equals the committed risk file's per-order limit. |
-| `depth_share_bp` | 0 (off) | A child takes at most this share of its own venue's depth within `depth_band_bp` of that venue's touch, and never less than what the venue will take as a minimum. |
-| `depth_band_bp` | 10 | How far from the touch `depth_share_bp` counts depth. |
-
-Successive batches for one parent are at least 1 s apart.
-
-## Algorithms
-
-`algo` selects how the parent's quantity is released. The default is `twap`.
-
-| `algo` | Children | What it does |
-| :-- | :-- | :-- |
-| `sor` | IOC, routed | Sends the whole quantity at once through the planner. |
-| `twap` | IOC, routed | Equal slices over `horizon_s`. |
-| `vwap` | IOC, routed | Slices weighted by a volume curve over `horizon_s`. |
-| `pov` | IOC, routed | Follows a share of the market's traded volume. |
-| `iceberg` | one resting child | Shows part of the size at a limit and refills. |
-| `pegged` | one resting child | Follows the touch or the mid. |
-| `stop`, `take_profit`, `trailing_stop` | none until fired | Waits for a price, then goes like `sor` or rests at `limit`. |
-
-### TWAP and VWAP
-
-Both need `horizon_s` between 1 second and one week (604800) and `slices` between 1 and 10000.
-
-| Parameter | Default | Meaning |
-| :-- | :-- | :-- |
-| `horizon_s` | 0 | The time to work the order over. Required for the time-sliced algorithms. |
-| `slices` | 1 | How many slices. |
-| `jitter_bp` | 0 | Each slice time except the first moves by up to this share of the slice interval, either way. Maximum 5000. The schedule is seeded from the parent, so it is the same on every read. |
-| `catchup_pct` | 200 | A slice may grow to this percent of its planned size to make up a shortfall. The last slice is not capped. |
-| `profile` | `flat` | `vwap` only: the weight curve. |
-| `limit` | none | No child trades through this price. |
-
-TWAP weights every slice equally. VWAP takes its weights from `profile`:
-
-- `flat` is equal weights, which makes it a TWAP.
-- `u` is heavier at both ends of the horizon: each slice weighs `1 + 2(2x − 1)²` at its midpoint `x` between 0 and 1.
-- `recorded` uses traded volume by half hour of the UTC day (48 buckets), each slice weighted by its overlap with the
-  buckets. With no recorded volume the curve is flat.
-
-The first slice fires at the start. At each tick joe computes what should have traded by now from the fired slices,
-subtracts what is filled and what is working, and sends the difference through the planner, capped by `catchup_pct`.
-A shortfall from a thin book or a refused child is therefore carried into later slices instead of being dropped, and
-the last slice targets the full quantity.
-
-If the horizon passes and quantity is left, the parent keeps trying for a grace period of 30 s, then fails with
-`the horizon passed with <qty> left`.
-
-### POV
-
-`pov` needs `pov_bp` between 1 and 5000, the share of market volume to trade in basis points, and a `horizon_s`. joe
-counts the trades printed on the listing's venues while the parent works and keeps its own filled quantity at that
-share of the count. When the horizon ends the target becomes the whole quantity.
-
-### Iceberg and pegged
-
-These rest one child at a time on one venue: `venue` if given, otherwise the venue with the best touch after the
-taker fee for each new child. The child is GTC, or post-only with `post_only: true`, in which case it stays a tick
-short of the other side's touch and a child the venue turns away is retried from a fresh book. `horizon_s` is when to
-give up; zero rests until filled or cancelled.
-
-`iceberg` requires `limit` and `iceberg.show`, the visible size. `iceberg.variance_bp` (maximum 5000) varies each show
-by up to that share. `iceberg.refill` is `complete` (wait for a show to fill) or `fill` (replace a part-filled show,
-which costs its place in the queue).
-
-`pegged` follows `pegged.to`: `primary` (the same side's touch), `mid`, or `market` (the other side's touch), shifted
-by `offset_ticks` or `offset_bp`, one of the two. A positive offset sits further from the other side. The child
-follows only when the peg has moved by `threshold_ticks` (default 1) and not more often than `min_interval_ms`
-(default 1000, minimum 100). `limit` caps the peg. Where the venue adapter supports amending an order joe amends the
-child; otherwise it cancels and replaces.
-
-A resting parent whose reference book is stale or crossed holds until the book recovers, and its trace records
-`stale` or `crossed`. Five venue rejections in a row end the parent.
-
-### Stops and brackets
-
-`stop`, `take_profit` and `trailing_stop` send nothing until joe itself sees the price reach the trigger. No venue
-holds the order, so the three behave the same on every venue, and they stop being watched if `strategyd` stops.
-
-A buy `stop` fires when the price is at or above `trigger.price` and a sell at or below; `take_profit` is the other
-way round. `trailing_stop` takes `trigger.callback_bp` (1 to 5000) and an optional `trigger.activation` price: a sell
-fires that far below the highest price since it became active, a buy that far above the lowest.
-
-`trigger.source` is `mid` or `last`. `mid` is half the best bid plus best ask among venues whose own book is live,
-read four times a second; a venue whose book is older than five seconds, one-sided or crossed is left out, and with
-none left the trigger waits. `last` is each trade as it prints, and a trade older than five seconds moves no trigger.
-
-Once fired, the parent sends its whole size through the planner, or rests one GTC child at `limit` when one is
-given. A trigger fires once. `reduce_only` limits every child to what closes the book's position; without it a fired
-trigger sends its whole size whatever the position is.
-
-`attach` makes a bracket on an entry order. The entry's first fill creates a reduce-only `take_profit` and a
-reduce-only `stop` on the other side, sized to what the entry has filled and growing with it. The two share an `oco`
-group: the first to fire cancels the other. An entry cancelled before any fill creates neither. `oco` can also be set
-by hand on any parents, as a group name of up to 64 characters.
-
-## Pause, resume and cancel
-
-| Route | Effect |
-| :-- | :-- |
-| `POST /v1/joe/parents/{id}/pause` | Cancels the working children and holds the parent. Only a working parent can be paused. |
-| `POST /v1/joe/parents/{id}/resume` | Puts a paused parent back to work. The slice schedule is in wall time, so slices that came due during the pause are made up within `catchup_pct`. |
-| `POST /v1/joe/parents/{id}/cancel` | Cancels the parent and its working children. |
-
-A transition that does not apply is refused as a conflict with one of `the parent is not working`,
-`the parent is not paused` or `the parent has finished`. A cancel the venue has not answered is sent again after 5 s.
-
-When `strategyd` restarts, joe rebuilds its parents from the strategy journal, where parent records sit beside the
-order events. Parents that were working come back paused and resume by themselves once every gateway's
-reconciliation allows new orders. A trigger that fired before the restart does not fire again.
-
-## Start a parent and read it back
-
-`POST /v1/joe/parents` starts a parent and answers 201 with its id. A body that fails validation answers 422 with
-the reason, for example `give qty or notional, not both` or
-`a time-sliced algo needs a horizon of at least one second and at most a week`. A `client_tag` (up to 64 characters)
-makes the call safe to retry: a second start with a tag joe still holds answers 200 with the first parent's id.
-
-| Route | Returns |
-| :-- | :-- |
-| `GET /v1/joe/parents` | Parents newest first, filtered by `client_tag` or `book`. |
-| `GET /v1/joe/parents/{id}` | One parent with its children. Finished children beyond the newest 256 leave the list and stay in the totals. |
-| `GET /v1/joe/parents/{id}/trace` | What the parent saw while it worked. |
-| `GET /v1/joe/tca` | Execution cost summed over the parents joe holds. |
-
-A parent reports `arrival`, `avg_price`, `market_vwap`, `slippage_arrival_bp` and `slippage_vwap_bp`. Slippage is
-positive when it is a cost.
-
-### Trace
-
-The trace holds three bounded buffers per parent: mids sampled across venues at most once a second (1024 entries),
-fills (256) and, for resting algorithms, each change of the child's working price with its cause (1024; `place`,
-`refill`, `peg`, `closed`, `rejected`, `stale`, `crossed`). A full buffer drops its oldest entry and counts it in
-`mids_dropped`, `fills_dropped` or `reprices_dropped`. Every entry has a `seq` shared across the lists; pass the
-answer's `seq` back as `since` to get only what is newer. The planned schedule comes only with a full read.
-
-### TCA
-
-Transaction cost analysis sums child orders per venue, per algorithm and per both. A venue row has children sent,
-filled, cancelled and rejected, filled value, fees, cost against each parent's arrival mid, and the median, 90th
-percentile and maximum time from a child's send to the venue's first answer, over the newest 4096 acknowledgements.
-An algorithm row adds the fill rate (filled value over what was asked) and slippage against the market's VWAP over
-each parent's life, which only counts parents that saw market trades. `since` limits the sum to parents created at
-or after a time.
-
-## Failure modes
-
-joe ends a parent as `failed` with one of these reasons:
-
-| Reason | When |
-| :-- | :-- |
-| `no venue that takes orders quotes this listing` | No venue quoted for 30 s after the parent was created. |
-| `the order is smaller than one lot on every venue` | Nothing filled and what is left is below every venue's lot. |
-| `one lot on every venue is worth more than max_child_notional` | The child cap is below one lot everywhere. |
-| `the order is below the venue's minimum notional` | A resting child cannot clear the minimum. |
-| `the risk gate refused 3 children in a row` | Three consecutive risk refusals. The working children are cancelled. |
-| `the horizon passed with <qty> left` | Horizon plus the 30 s grace ran out. |
-| `the horizon passed before the trigger fired` | A triggered parent with a horizon. |
-| `the venue offers no post-only order` | `post_only` on a venue without it. |
-| `reduce-only with no position to reduce` | Nothing filled and the book is flat. |
-
-A gateway that stops publishing drops out of the plan once its book is older than 5 s.
-
-## Limits
-
-- Children that take liquidity are IOC limit orders. joe sends no market orders.
-- Only linear spot and perpetual instruments are matched to a symbol. Futures and options are not routed.
-- joe holds a bounded number of parents (`DeskConfig::keep`, 256). `GET /v1/joe/tca` covers only the parents it
-  still holds.
-- A stop or trailing stop lives in `strategyd`. With the process down, nothing watches the price.
-- The planner uses the book as read from shared memory. It does not model its own impact beyond the levels it takes,
-  queue position, or latency to each venue.
-- Each child must pass the risk gate under its book's limits. A parent larger than the book's limits will have its
-  children refused, and fails after three refusals in a row.
-- The `recorded` volume profile needs recorded trades for the listing. Without them it is a flat curve.
-
-## Related
-
-- [Life of an order](/docs/concepts/order-path)
-- [Risk and limits](/docs/concepts/risk)
-- [Admin API reference](/docs/reference/admin-api)
+- A child is capped at 20 units of quote currency by default. Raise `max_child_notional` together with the risk limits,
+  or a large parent will not finish.
+- Stops live in `strategyd`, not on the exchange. If it is down, nothing watches the price.
+- Only venues with WebSocket order entry are routed to, and only linear spot and perpetual markets.

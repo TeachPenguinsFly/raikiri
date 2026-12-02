@@ -1,1 +1,1 @@
-{"title": "Concepts", "pages": ["architecture", "shared-memory", "instruments", "market-data", "order-path", "risk", "routing", "journals"]}
+{"title": "How it works", "pages": ["architecture", "order-path", "risk", "routing"]}

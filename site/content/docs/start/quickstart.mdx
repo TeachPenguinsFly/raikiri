@@ -1,188 +1,76 @@
 ---
 title: Quickstart
-description: Start one venue with live market data, check it through the admin API, then start every venue.
+description: From a clone to live prices in the terminal, then a simulated strategy.
 ---
 
-This page takes a built tree to live market data: one venue first, a check that data is arriving, then the full set.
-Market data needs no API keys, and nothing here places an order.
+You will build raikiri, start Bybit and open the terminal. No API keys are needed and nothing here places an order.
 
-## Prerequisites
+## Install the tools
 
-- A finished build: `make deps && make build`. See [Installation](/docs/start/installation).
-- bash 4 or newer first on `PATH`. The start script refuses older versions.
-- Node.js 22 and `npm install` run once in `frontend/`, if you want the terminal.
-- Outbound network access to the venues you start.
+<Tabs items={["macOS", "Ubuntu 24.04"]}>
+<Tab value="macOS">
+```sh
+xcode-select --install
+brew install cmake ninja conan node bash
+```
+</Tab>
+<Tab value="Ubuntu 24.04">
+```sh
+sudo apt install -y g++-14 cmake ninja-build pipx
+pipx install conan
+curl -fsSL https://deb.nodesource.com/setup_22.x | sudo bash -
+sudo apt install -y nodejs
+```
+</Tab>
+</Tabs>
 
-## Start one venue
+The compiler must be GCC 14, Clang 18 or Apple Clang 17. Docker is needed only for chart history.
 
-<Steps>
-<Step>
-
-### Start Bybit
+## Build and start
 
 ```sh
+git clone https://github.com/TeachPenguinsFly/raikiri.git
+cd raikiri
+make deps && make build
+(cd frontend && npm install)
 make up VENUES=bybit
 ```
 
-`make up` runs `scripts/dev_up.sh`. For `VENUES=bybit` it starts two gateways, because a venue named without a
-suffix also gets its spot market when it has one: `bybit` for perpetuals and `bybit-spot` for spot. It then starts
-`admind` and, when `frontend/node_modules` exists, the terminal. The script's own lines are:
+The first build takes several minutes. When it is up, open [http://127.0.0.1:5173](http://127.0.0.1:5173) and pick a
+market such as BTC/USDT. Ctrl+C stops everything.
 
-```txt title="printed by scripts/dev_up.sh"
-raikiri dev — preset dev-asan, data /tmp/raikiri-dev
-no credentials: market data only, no balances or positions
-  gatewayd bybit → /tmp/raikiri-dev/bybit.log
-  gatewayd bybit-spot → /tmp/raikiri-dev/bybit-spot.log
-  admind → http://127.0.0.1:8787  (stream :8788)
-
-  terminal → http://127.0.0.1:5173
-
-Ctrl+C to stop everything.
-```
-
-The script stays in the foreground and owns the processes it started.
-
-</Step>
-<Step>
-
-### Check the gateways through the API
-
-In another terminal:
+To check the data without the terminal:
 
 ```sh
 curl -s http://127.0.0.1:8787/v1/health
 ```
 
-The answer is a JSON object with a `gateways` array and a `database` object. Each gateway entry names its `account`
-(`bybit`, `bybit-spot`), `venue` and `market`, and carries a `gateway` object with these fields:
+`alive` should be true and `priced`, the number of instruments with a quote, should grow.
 
-| Field | Meaning |
-| :-- | :-- |
-| `alive` | The gateway's heartbeat is fresh. |
-| `instruments` | How many instruments the venue lists. |
-| `priced` | How many of them have had a quote since the gateway started. Cumulative. |
-| `coverage_pct` | `priced` over `instruments`, rounded down. |
-| `subscribe_refusals` | Subscriptions the venue refused. |
-
-A working gateway shows `alive: true` and a `priced` count that climbs during the first seconds. `priced` staying at
-zero with `alive: true` means the sockets are open and the venue is sending nothing this gateway recognises.
-
-</Step>
-<Step>
-
-### Read the gateway log
+## More venues and history
 
 ```sh
-tail -f /tmp/raikiri-dev/bybit.log
+make venues                          # names you can start
+make up VENUES="binance bybit okx"   # these three
+make up                              # all of them
+make dup                             # with PostgreSQL in Docker, for chart history; run `make web` beside it
 ```
 
-A normal start logs, in order, a line ending `instruments loaded` with the catalogue size,
-`subscribed to N instrument(s)`, and `up, segment <path>` with the path of the gateway's shared-memory file. Without credentials it
-also logs `market data only` followed by the reason order entry did not start.
+The default build carries sanitizers and is slow. For many venues use the release build: `make deps PRESET=rel`, then
+`make up PRESET=rel`.
 
-</Step>
-<Step>
-
-### Open the terminal
-
-Open `http://127.0.0.1:5173` and pick a market such as BTC/USDT. The chart and the book fill from the two Bybit
-gateways.
-
-</Step>
-</Steps>
-
-## Check a single gateway without the stack
-
-A gateway can run alone for a fixed time and report what it received. This is the quickest test that a venue's feed
-still has the shape the adapter expects:
+## Run a strategy on the simulated venue
 
 ```sh
-build/dev-asan/apps/gatewayd/gatewayd --venue=bybit --symbol=BTCUSDT --duration 20
+make demo
 ```
 
-After twenty seconds it logs one line starting `down` with the counts of BBO updates, depth snapshots, trades,
-funding updates, greeks and ticker records it published. A zero where you expect data means the venue renamed a
-channel or stopped a stream. Unit tests against recorded fixtures cannot see that; the live count can.
+This runs a market maker against a simulated exchange for ten seconds, through the same risk checks and order path as
+live trading, and prints a latency table. The simulator trades against random flow and charges no fees, so it shows that
+code works, not that a strategy makes money.
 
-## Start every venue
+## If something is wrong
 
-```sh
-make up
-```
-
-With no `VENUES`, the script starts every name `make venues` prints, plus the spot market of each venue that has one.
-That is several dozen processes holding thousands of subscriptions. The default `dev-asan` binaries run under
-AddressSanitizer, so prefer the `rel` preset for the full set:
-
-```sh
-make deps PRESET=rel
-make up PRESET=rel
-```
-
-To choose markets yourself:
-
-```sh
-make venues                              # the names VENUES takes
-make up VENUES="binance bybit okx"       # these three, each with its spot market
-make up VENUES=bybit SPOT=none           # perpetuals only
-make up VENUES="bybit-spot deribit-opt"  # one market of a venue, by suffix
-make up VENUES=binance,okx               # commas work too
-```
-
-The suffixes are `-spot`, `-opt` for options and `-fut` for dated futures. A name without a suffix is the venue's
-perpetual market, or its only market where it has no perpetuals.
-
-## Keep chart history
-
-`make up` keeps everything in memory and in journal files. To store candles and journal rows, start PostgreSQL in
-Docker and run the terminal beside it:
-
-```sh
-make dup     # postgres, migrations, gateways, admind, persisterd per gateway, candled
-make web     # terminal on :5173, in another shell
-```
-
-`make dup` accepts the same `VENUES`, `SPOT` and `PRESET` variables.
-
-## Stop
-
-Press Ctrl+C in the terminal running `make up`. The script kills every process it started, waits for them and prints
-`down.`. Each gateway removes its shared-memory file on a clean exit.
-
-From another shell, `make down` kills `gatewayd`, `admind`, `persisterd`, `candled` and the terminal by name.
-
-## When it does not start
-
-The script prints `venue_args.sh: needs bash 4 or newer` and exits. The `bash` first on `PATH` is older than 4, which
-is the case for the one macOS ships. Install a current bash (`brew install bash`) and make sure it comes first on
-`PATH`.
-
-The script prints `build first: make build PRESET=dev-asan`. There is no `gatewayd` binary for the preset in use.
-This happens when `make up PRESET=rel` is run after building only `dev-asan`, or when the script is called directly
-without `make`.
-
-The script prints `no such venue: <name>` and exits with status 2. A name in `VENUES` or `SPOT` is not one the script
-knows. `make venues` lists the valid names.
-
-A gateway log ends with `segment create failed (1)`. Another live `gatewayd` already owns that account's
-shared-memory file, usually a previous `make up` that is still running. Stop it with `make down` and start again. A
-gateway that was killed, not stopped, leaves its file behind, and the next start takes the file over without help.
-
-The script prints `frontend not installed`. The API is up and the terminal is not. Run `npm install` in `frontend/`
-and start again, or run `make web`.
-
-## Caveats
-
-- `make down` matches processes by command line, and its last pattern is `vite`. It also kills an unrelated Vite
-  dev server running under the same user.
-- `admind` listens on `127.0.0.1` without authentication. Do not move it to another address without a proxy in front;
-  see [Admin API](/docs/reference/admin-api).
-- With credentials in `scripts/credentials.env`, gateways also start order entry and account pulls. Leave that file
-  out until you have read [Running a gateway](/docs/guides/gateway).
-
-## Related
-
-- [What runs and where](/docs/start/run-locally): each process, its port, files and environment.
-- [Running a gateway](/docs/guides/gateway) and [Rate limits](/docs/guides/rate-limits).
-- [Troubleshooting](/docs/reference/troubleshooting).
-- [Write a strategy](/docs/guides/strategy).
+- **`needs bash 4 or newer`**: macOS ships an older bash. Install it with Homebrew and put it first on `PATH`.
+- **A venue shows no prices**: read `/tmp/raikiri-dev/<venue>.log`. Some venues block certain countries.
+- **`conan_toolchain.cmake` not found**: run `make deps` with the same `PRESET` you build with.

@@ -1,31 +1,33 @@
 ---
-title: HTTP and WebSocket APIs
-description: Which of the two APIs to use, and where each is documented.
+title: APIs and tools
+description: Where each API lives, its full contract, and the files to give a coding agent.
 ---
 
-raikiri has two HTTP APIs, each with a WebSocket stream and each described by an OpenAPI file in the repository. They
-differ in who may call them.
+| API | For | Address | Contract |
+| :-- | :-- | :-- | :-- |
+| Admin | the terminal and scripts on the same machine | `127.0.0.1:8787`, stream on `:8788` | [`admin-api.yaml`](https://github.com/TeachPenguinsFly/raikiri/blob/master/schema/admin-api.yaml) |
+| Client | programs on other machines, with signed keys | `127.0.0.1:8900`, behind your TLS proxy | [`client-api.yaml`](https://github.com/TeachPenguinsFly/raikiri/blob/master/schema/client-api.yaml) |
+| Strategy | C++ inside `strategyd` | | [`strategy.hpp`](https://github.com/TeachPenguinsFly/raikiri/blob/master/libs/strategy/include/raikiri/strategy/strategy.hpp) |
 
-| | Admin API | Client API |
-| :-- | :-- | :-- |
-| Served by | `admind` | `apid`, in front of `admind` |
-| Default address | `127.0.0.1:8787` HTTP, `127.0.0.1:8788` WebSocket | `127.0.0.1:8900`, HTTP and WebSocket on one port |
-| Authentication | none; a short-lived token on the stream upgrade only | API keys with HMAC-SHA256 request signing |
-| Meant for | the terminal and scripts on the same machine | programs on other machines |
-| Scope | every account, book and order of the deployment | one client's book, within the key's accounts and symbols |
-| Mutations | hand orders, leverage, risk limits, parent orders | the client's own orders and algos, each with an idempotency key |
-| Contract | [`schema/admin-api.yaml`](https://github.com/TeachPenguinsFly/raikiri/blob/master/schema/admin-api.yaml) | [`schema/client-api.yaml`](https://github.com/TeachPenguinsFly/raikiri/blob/master/schema/client-api.yaml) |
-| Reference | [Admin API](/docs/reference/admin-api) | [Client API](/docs/reference/client-api) |
+The admin API can move money and is meant for this machine only. Do not expose it to a network. Use `apid` for that.
 
-Use the admin API for anything that runs beside the deployment and is trusted with all of it: the terminal, a
-monitoring script, an operator's `curl`. It has no authentication, so it stays on loopback.
+```sh
+curl -s http://127.0.0.1:8787/v1/health       # what is running
+curl -s http://127.0.0.1:8787/v1/positions    # what is held
+```
 
-Use the client API for everything else. `apid` checks a signature on every call, narrows each key to its permissions,
-accounts and symbols, limits its rate, makes retries safe with idempotency keys, and writes an audit log. Orders placed
-through it still pass the desk and `strategyd`'s risk gate. The [Python](/docs/guides/python-sdk) and
-[C++](/docs/guides/cpp-sdk) SDKs sign requests and handle retries and stream resumption.
+Prometheus metrics are at `GET /metrics` on `admind`. Every program prints its flags with `--help` or when it is given
+wrong ones.
 
-Both APIs answer errors as `application/problem+json`. Both carry prices and quantities as decimal strings, and ids and
-nanosecond timestamps as digit strings.
+## For coding agents
 
-`admind` also exposes Prometheus metrics at `GET /metrics`; see [Metrics](/docs/reference/metrics).
+[`/llms.txt`](https://teachpenguinsfly.github.io/raikiri/llms.txt) lists these pages and
+[`/llms-full.txt`](https://teachpenguinsfly.github.io/raikiri/llms-full.txt) holds their whole text. For exact fields and
+routes, point the agent at the contracts above. They sit next to the code and are what the terminal's types are
+generated from.
+
+## Versions
+
+[RELEASES.md](https://github.com/TeachPenguinsFly/raikiri/blob/master/RELEASES.md) lists what each release changed. Linux
+x86-64 binaries are attached to
+[releases on GitHub](https://github.com/TeachPenguinsFly/raikiri/releases).

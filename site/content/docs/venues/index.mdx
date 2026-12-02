@@ -1,26 +1,10 @@
 ---
-title: Supported venues
-description: Every venue raikiri connects to, its markets, and how orders and fills travel.
+title: Venues
+description: The 43 venues raikiri connects to, their markets and whether it can trade on them.
 ---
 
-43 venues. Spot on 29, perpetual futures on 40, dated futures on 1 and options on 6. Order entry on 24 of them,
-over the venue's WebSocket trade API on 8.
-
-This page is the capability matrix: one row per adapter, taken from the table the code itself consults. It explains
-each column and how to read a row before you point a gateway at a venue.
-
-## Venue pages
-
-Nine adapters have a page of their own, with the gateway flags, symbol forms, channels, order mapping, authentication
-and limits specific to that venue:
-[Binance](/docs/venues/binance), [Bybit](/docs/venues/bybit), [OKX](/docs/venues/okx),
-[Bitget](/docs/venues/bitget), [Gate](/docs/venues/gate), [KuCoin](/docs/venues/kucoin),
-[Hyperliquid](/docs/venues/hyperliquid), [Lighter](/docs/venues/lighter) and [Deribit](/docs/venues/deribit).
-
-## What each venue supports
-
-The rows come from `libs/exec/src/caps.cpp`, as printed by `scripts/venue_table.py`. The name in the first column is
-the value `gatewayd --venue` takes.
+43 venues: spot on 29, perpetual futures on 40, dated futures on 1 and options on 6. raikiri can send orders to 24 of
+them, over WebSocket on 8. The name in the first column is what `gatewayd --venue` and `make up VENUES=` take.
 
 | Venue | Custody | Markets | Order entry | WS orders | Private stream | Funding ledger |
 | :-- | :-: | :-- | :-- | :-: | :-- | :-: |
@@ -68,84 +52,9 @@ the value `gatewayd --venue` takes.
 | `weex` | CEX | spot · perp | REST | – | AuthSubscribe | ✓ |
 | `xt` | CEX | spot · perp | REST | – | ListenKey | ✓ |
 
-## How to read a row
+**Custody**: a CEX holds your coins, a DEX leaves them in a contract. **Private stream**: how fills arrive; with `–` they
+come from a periodic check of the account. **Funding ledger**: raikiri reads the funding the venue actually charged;
+without it, funding is not counted in profit and loss.
 
-Take `bybit`: a centralised exchange; the adapter serves spot, perpetuals and options, each as its own gateway; orders
-go over the WebSocket trade API with REST as the fallback; the private stream is opened by signing in on the socket;
-and funding charges are read back from the venue's ledger.
-
-Take `kraken`: spot and perpetuals, orders over REST only, a signed-in private stream, and no funding ledger, so a
-position there accrues funding the framework does not account for.
-
-Take `dydx`: market data only. A gateway for it prices instruments and fills a book, and rejects every order command
-with `venue is running market-data only`.
-
-A row describes the adapter, not the exchange. A venue may list markets, order types or APIs the adapter does not
-implement, and the row is silent about them.
-
-## Columns
-
-Each column is derived from one or more fields of `VenueCaps` in `libs/exec/include/raikiri/exec/caps.hpp`, except
-custody.
-
-### Custody
-
-`CEX` if the venue holds your funds, `DEX` if a contract does. This is the one column the capability table does not
-hold; it comes from a map inside `scripts/venue_table.py`.
-
-### Markets
-
-From `markets`: the markets the adapter implements, which may be fewer than the venue lists. Each market is a separate
-gateway (`--market=spot`, `perp`, `future` or `option`), and `gatewayd` refuses a market that is not in the row. A
-listed market means market data. It does not by itself mean orders: Binance and Deribit spot are market data only
-although their rows trade elsewhere, which the venue pages state.
-
-### Order entry
-
-- `REST + WS`: `ws_order_entry` is set. Create and cancel, and amend where the venue has it, go over the venue's
-  WebSocket trade API while that socket is logged in, and over REST otherwise.
-- `REST`: the adapter sends orders over signed REST only.
-- `market data only`: the adapter sends no orders. The script infers this from a row with neither
-  `cancel_by_client_order_id` nor any `position_pull` market.
-- `no perp order API` (or spot): from `manual_only`. The venue publishes no order API for that market, so an
-  opportunity there is for a person to take by hand. `lbank` is the one such row.
-
-### WS orders
-
-The same `ws_order_entry` flag as a mark. No adapter uses FIX: `fix_order_entry` is false in every row, which is why the
-table has no FIX column.
-
-### Private stream
-
-From `user_stream`: how the adapter receives acknowledgements and fills.
-
-- `ListenKey`: the adapter obtains a token over signed REST, connects to a URL that carries it and renews it on a
-  timer, well inside the token's lifetime.
-- `AuthSubscribe`: the adapter signs a login frame on an open socket and subscribes to the private channels once the
-  venue confirms.
-- `–`: there is no private stream. Order outcomes arrive through the answers to requests and the reconciliation pull
-  the gateway runs every 30 s.
-
-Whatever the stream, the pull is the check on it. [Run a gateway](/docs/guides/gateway#private-mode) describes both.
-
-### Funding ledger
-
-From `funding_charge`: the adapter can read the funding the venue actually charged or paid, per settlement. A `✓`
-means funding PnL is taken from the venue's own ledger. A `–` means it is not tracked at all; it is not estimated from
-the published rate.
-
-## What the table leaves out
-
-The row has more fields than the table shows: whether cancels can name the client order id, batch cancel, in-place
-amend, venue-enforced post-only, which reconciliation pulls exist per market, whether a passphrase is needed and the
-longest client order id. [Add a venue](/docs/guides/add-venue#the-capability-row) explains each, and the venue pages
-quote them for the nine venues above.
-
-Not every order path has run against a real account yet, and the table does not record which have. Start each new
-venue with the smallest size it allows.
-
-## Related
-
-- [Run a gateway](/docs/guides/gateway)
-- [Rate limits](/docs/guides/rate-limits)
-- [Add a venue](/docs/guides/add-venue)
+The table shows what is written, not what has been proven. Start each venue with the smallest order it allows. A venue
+you need is missing? [Add it](/docs/guides/add-venue).

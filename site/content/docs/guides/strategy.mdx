@@ -1,434 +1,99 @@
 ---
 title: Write a strategy
-description: The Strategy and Context interfaces, registration, the --strategy flag and the lifecycle of an instance inside strategyd.
+description: A strategy is a C++ class. Write one, compile it into strategyd and run it on the simulated venue.
 ---
 
-A strategy is a C++ class derived from `raikiri::strategy::Strategy` that `strategyd` constructs, starts and feeds
-with market data and order events. This page covers both interfaces a strategy sees, how one is registered and
-compiled into `strategyd`, how an instance is configured and controlled, and what the kernel does on its behalf.
+A strategy overrides the callbacks it needs and trades through `Context`. All strategies run on one thread, so you need
+no locks, and a callback that blocks holds up every other strategy.
 
-## How a strategy runs
+## 1. Write it
 
-`strategyd` is one thread. A single loop polls the gateways' rings, reads the best bid and offer (BBO) cells, fires
-timers and serves the control port, and it calls every strategy callback from that loop. A strategy therefore needs
-no locks, and a callback that blocks stops market data, order events, timers and the control port for every other
-instance in the process.
+This one keeps a single lot resting at the best BTC/USDT bid.
 
-Each instance has a 16-bit strategy id. The id rides in the top 16 bits of every client order id the instance mints,
-which is how an order event finds its way back to the instance that sent the order and how positions, limits and the
-audit log are attributed. The same number is the instance's book, the unit that risk limits apply to (see
-[Risk and limits](/docs/concepts/risk)).
+```cpp title="libs/strategies/include/raikiri/strategies/join_bid.hpp"
+#pragma once
 
-A strategy never talks to a gateway or a venue. It calls `Context`, and the kernel behind it runs the duplicate
-check and the risk gate, journals the command and pushes it to the right gateway's command ring. The rest of the path
-is described in [Life of an order](/docs/concepts/order-path).
-
-## The Strategy interface
-
-Every callback has an empty default, so a strategy overrides only what it uses. All of them receive the instance's
-own `Context&`.
-
-```cpp title="libs/strategy/include/raikiri/strategy/strategy.hpp (excerpt)"
-class Strategy {
-public:
-    virtual void on_start(Context& ctx);
-    virtual void on_stop(Context& ctx);
-    virtual void on_bbo(Context& ctx, const Bbo& bbo);
-    virtual void on_trade(Context& ctx, const TradeTick& trade);
-    virtual void on_funding(Context& ctx, const FundingUpdate& funding);
-    virtual void on_order_event(Context& ctx, const OrderEvent& event);
-    virtual void on_timer(Context& ctx, std::uint32_t timer_id);
-};
-```
-
-| Callback | Called when |
-| :-- | :-- |
-| `on_start` | Once, when the instance moves from `created` to `running`. No market data or order event reaches the instance until `on_start` has returned. |
-| `on_stop` | Once, when the instance is stopped. Market data stops first, then `on_stop` runs, then the kernel cancels every order still working under the strategy id, including orders `on_stop` itself placed. |
-| `on_bbo` | The BBO cell of an instrument changed on any attached gateway. |
-| `on_trade` | A public trade arrived on a gateway's market data ring. |
-| `on_funding` | A funding cell changed. |
-| `on_order_event` | An event arrived for an order whose client order id carries this instance's strategy id. |
-| `on_timer` | A timer set with `set_timer` came due. |
-
-### Market data reaches every instance
-
-`Context` has no subscribe call. `strategyd` attaches to the gateways named with `--gateway`, and the registry hands
-each BBO, trade and funding update from those gateways to every running instance. A strategy filters by
-`bbo.instrument` or `trade.instrument`. Which instruments a gateway publishes is decided when the gateway starts, see
-[Run a gateway](/docs/guides/gateway).
-
-BBO is read from a per-instrument cell, not a queue: the loop compares each cell's version with the one it saw last
-and delivers the current value. If a cell is written several times between two passes of the loop, the strategy sees
-the latest value once. Trades come from a ring and are delivered one by one. The cells and rings are described in
-[Shared memory](/docs/concepts/shared-memory).
-
-### Order events
-
-`on_order_event` receives what the gateway publishes on its execution ring for the instance's orders, plus events the
-kernel produces itself. The `type` field is an `OrderEventType`:
-
-| Type | Meaning |
-| :-- | :-- |
-| `Accepted` | The venue acknowledged the order. |
-| `Rejected` | The venue rejected it. The gateway also produces this when a REST call fails. |
-| `Filled` | A partial or full fill. `leaves_qty` decides which: zero means the order is done. |
-| `Canceled` | The order was cancelled. |
-| `Expired` | An IOC or FOK remainder was discarded, or the venue expired the order. |
-| `Updated` | An amend was confirmed. |
-| `ModifyRejected` | An amend was refused. The order continues in its prior state. |
-| `CancelRejected` | A cancel was refused. The order continues in its prior state. |
-| `Denied` | The order never reached a venue. |
-| `ReconClosed` | Reconciliation found that the order no longer exists on the venue. |
-
-The enum also has `Initialized`, `Submitted`, `Triggered`, `PendingUpdate`, `PendingCancel` and `ReconGap`. The
-`Submitted` transition is applied inside `submit` and is not delivered to the strategy: a returned client order id is
-the signal that the order went out.
-
-## The Context interface
-
-`Context` is the instance's window onto the kernel. It is non-copyable, owned by the kernel and outlives the
-instance. A strategy sees and cancels only its own orders and reads only its own positions.
-
-### submit
-
-```cpp
-std::expected<ClientOrderId, RejectReason> submit(const NewOrder& order) noexcept;
-```
-
-`submit` mints a client order id, runs the duplicate check and the risk gate, journals the command and pushes it to
-the command ring of the gateway that serves the instrument. It returns as soon as the command is on the ring. The
-venue's answer comes later through `on_order_event`.
-
-`NewOrder` fields:
-
-| Field | Type | Default | Meaning |
-| :-- | :-- | :-- | :-- |
-| `instrument` | `InstrumentId` | invalid | What to trade. See [Instruments](/docs/concepts/instruments). |
-| `side` | `Side` | `Buy` | `Buy` or `Sell`. |
-| `type` | `OrderType` | `Limit` | `Limit` or `Market`. |
-| `tif` | `TimeInForce` | `Gtc` | `Gtc`, `Ioc` or `Fok`. |
-| `flags` | `OrderFlags` | `None` | Bit flags: `PostOnly`, `ReduceOnly`. Post-only on a market order is refused. |
-| `price` | `PriceTicks` | undefined | Limit price in ticks, the instrument's price increment. Ignored for `Market`. |
-| `qty` | `QtyLots` | undefined | Quantity in lots, the instrument's size increment. Must be positive. |
-| `priority_e8` | `uint32` | 0 | Passed through to the gateway on the order command. |
-| `repeat_key` | `uint64` | 0 | Makes an otherwise identical order a different one on purpose. A slicing algorithm sets it to its parent and child ordinal so that equal slices are not taken for a resend. |
-
-When `submit` refuses, nothing was sent and the reason is one of four values:
-
-| `RejectReason` | Meaning |
-| :-- | :-- |
-| `Risk` | The risk gate refused. The reason and the numbers are in the log and the audit log, not in the return value. |
-| `Capacity` | The order store is full. The header calls this a strategy leak and a bug. |
-| `VenueDown` | No attached gateway serves the instrument, or the gateway's command ring is closed or full. |
-| `Duplicate` | The order repeats one sent inside the book's duplicate window. The earlier order stands. |
-
-### cancel, amend and cancel_all
-
-`cancel(id)` sends a cancel for one of the instance's own orders and returns `false` when it did not go out. An id
-that belongs to another strategy returns `false`. If the order is no longer in the order store, the call returns `true`
-when the kernel still remembers it as closed, because that is the state the cancel wanted. Cancels are never checked by the risk gate.
-
-`amend(id, price)` asks for a new price at the order's own size. The answer arrives as `Updated` or `ModifyRejected`.
-It returns `false` when the amend did not go out: the order is unknown or finished, no gateway serves it, or it is
-held for internal crossing. An amend to the price the order already has returns `true` and sends nothing.
-
-`cancel_all(instrument)` cancels every working order of this instance on one instrument.
-
-### bbo and instrument
-
-`bbo(instrument)` returns the latest known best bid and offer, or `nullopt` before the first tick. One side of a `Bbo`
-can be undefined on a one-sided book, so check `bid.is_undef()` and `ask.is_undef()` before computing a mid.
-
-`instrument(id)` returns the catalogue entry (tick size, lot size, minimum notional, fees) or null for an unknown id.
-
-### position and unrealized
-
-`position(instrument)` returns the instance's own position, folded from its fills, or null before the first fill.
-The kernel supplies the strategy id, so one strategy cannot read another's position.
-
-`unrealized(instrument, mark)` values that position at a mark price the strategy chooses. It returns zero when there
-is no position or the instrument is unknown.
-
-### set_target
-
-```cpp
-std::optional<ClientOrderId> set_target(const portfolio::PortfolioTarget& target) noexcept;
-```
-
-`set_target` declares the signed position to hold in lots (positive long, negative short, zero flat). The kernel
-subtracts the current position and the working orders on both sides, and if a difference remains it submits one
-market IOC order for it through the same `submit` path, risk gate included. It returns `nullopt` when the book
-already agrees with the target or when the order was refused. Calling it again with the same target while the first
-order is working sends nothing.
-
-### set_timer and clock
-
-`set_timer(timer_id, delay_ns)` arms a one-shot timer on the monotonic clock. Setting a timer id that is already
-armed replaces its deadline. A repeating timer re-arms itself in `on_timer`, as the example below does. Timers are
-checked once per pass of the loop, and the loop sleeps 500 µs when a pass had no order work, so a timer fires at the
-first pass after its deadline.
-
-`clock()` returns the kernel's `Clock`, with `wall()` and `mono()`.
-
-## A worked example
-
-`DemoMaker` is the strategy `make demo` runs. Every 250 ms it cancels its previous pair of quotes on each of the two
-simulated instruments and joins the best bid and the best ask with one lot each.
-
-```cpp title="libs/strategies/include/raikiri/strategies/demo_maker.hpp (excerpt)"
-class DemoMaker final : public strategy::Strategy {
-public:
-    static constexpr std::uint32_t k_requote_timer = 1;
-    static constexpr std::uint64_t k_requote_ns = 250'000'000; // 250 ms
-    static constexpr std::size_t k_instruments = 2;
-
-    void on_start(strategy::Context& ctx) override { ctx.set_timer(k_requote_timer, k_requote_ns); }
-
-    void on_timer(strategy::Context& ctx, std::uint32_t timer_id) override {
-        if (timer_id != k_requote_timer) {
-            return;
-        }
-        for (std::size_t i = 0; i < k_instruments; ++i) {
-            requote(ctx, i);
-        }
-        ctx.set_timer(k_requote_timer, k_requote_ns);
-    }
-
-    void on_order_event(strategy::Context&, const OrderEvent& event) override {
-        if (event.type == OrderEventType::Filled) {
-            ++fills_;
-        }
-        if (event.type == OrderEventType::Filled && event.leaves_qty.raw == 0) {
-            clear_if_tracked(event.client_order_id);
-        }
-        if (event.type == OrderEventType::Canceled || event.type == OrderEventType::Rejected ||
-            event.type == OrderEventType::Expired || event.type == OrderEventType::Denied) {
-            clear_if_tracked(event.client_order_id);
-        }
-    }
-
-private:
-    void requote(strategy::Context& ctx, std::size_t idx) {
-        const auto instrument = InstrumentId::make(
-            VenueId::Sim, MarketType::Perp, SymbolId{static_cast<std::uint32_t>(idx)});
-        // Pull the previous pair first; the venue confirms asynchronously.
-        auto& pair = quotes_[idx];
-        if (pair.bid.valid()) {
-            (void)ctx.cancel(pair.bid);
-            pair.bid = {};
-        }
-        if (pair.ask.valid()) {
-            (void)ctx.cancel(pair.ask);
-            pair.ask = {};
-        }
-
-        const auto bbo = ctx.bbo(instrument);
-        if (!bbo.has_value() || bbo->bid.is_undef() || bbo->ask.is_undef()) {
-            return; // market not formed yet
-        }
-        const auto qty = QtyLots::from_raw(1);
-        strategy::NewOrder bid{};
-        bid.instrument = instrument;
-        bid.side = Side::Buy;
-        bid.price = bbo->bid; // join the best bid
-        bid.qty = qty;
-        if (const auto id = ctx.submit(bid); id.has_value()) {
-            pair.bid = *id;
-        }
-        // the ask is built the same way at bbo->ask
-    }
-    // ...
-};
-```
-
-Three things in it carry over to any strategy. The timer is one-shot, so `on_timer` re-arms it. The strategy keeps
-the client order ids `submit` returned and clears them on every terminal event (`Filled` with zero leaves, `Canceled`,
-`Rejected`, `Expired`, `Denied`), which is the only bookkeeping of its own orders it needs. And it checks both sides
-of the BBO before quoting, because a book can be one-sided.
-
-`DemoMaker` sends the same price again after a fill, which the duplicate check would refuse. The committed
-`config/risk.yaml` therefore gives the `demo-maker` entry `duplicate_window_ms: 0` and `max_repeat_entries: 0`. A
-maker of your own needs the same two lines, or a `repeat_key` that changes with each quote.
-
-## Register a strategy
-
-A type name and a constructor go into the process factory. `register_type<T>` accepts three shapes of `T` and picks
-the first that fits: a static `T::make(const Params&)` returning `MakeResult`, a constructor taking `const Params&`,
-or a default constructor.
-
-```cpp title="libs/strategy/include/raikiri/strategy/factory.hpp (excerpt)"
-struct Params {
-    std::string_view config;
-
-    // rides in the top 16 bits of every ClientOrderId this instance mints
-    std::uint16_t strategy_id{0};
-};
-
-using MakeResult = std::expected<std::unique_ptr<Strategy>, std::string>;
-```
-
-`config` is the text given on the command line or through the API, handed over verbatim. The framework does not
-parse it. A strategy that can reject its config implements `static MakeResult make(const Params&)` and returns
-`std::unexpected{"why"}`; `strategyd` prints that text and exits.
-
-The strategies shipped with `strategyd` live in the static library `raikiri_strategies` (CMake alias
-`raikiri::strategies`, directory `libs/strategies`). A static initializer in a static library is dropped by the
-linker when nothing references it, so registration is an explicit function that `strategyd` calls from `main` before
-it creates any instance:
-
-```cpp title="libs/strategies/src/register.cpp"
-#include <raikiri/strategies/demo_maker.hpp>
-#include <raikiri/strategies/register.hpp>
-#include <raikiri/strategy/factory.hpp>
+#include <raikiri/strategy/strategy.hpp>
 
 namespace raikiri::strategies {
 
-std::size_t register_all(strategy::Factory& types) {
-    // cli and api name; keep it stable when the class is renamed
-    return strategy::register_type<DemoMaker>(types, "demo-maker") ? 1U : 0U;
-}
+class JoinBid final : public strategy::Strategy {
+public:
+    void on_bbo(strategy::Context& ctx, const Bbo& bbo) override {
+        const auto* instrument = ctx.instrument(bbo.instrument);
+        if (instrument == nullptr || base_of(*instrument).local_symbol.view() != "BTC/USDT") {
+            return; // every instrument of every attached gateway arrives here
+        }
+        if (bbo.bid.is_undef() || bbo.bid == price_) {
+            return;
+        }
+        if (resting_.valid()) {
+            (void)ctx.cancel(resting_);
+        }
+        strategy::NewOrder order{};
+        order.instrument = bbo.instrument;
+        order.side = Side::Buy;
+        order.flags = OrderFlags::PostOnly;
+        order.price = bbo.bid;
+        order.qty = QtyLots::from_raw(1);
+        resting_ = ctx.submit(order).value_or(ClientOrderId{});
+        price_ = bbo.bid;
+    }
 
-std::size_t register_all() {
-    return register_all(strategy::factory());
-}
+private:
+    ClientOrderId resting_{};
+    PriceTicks price_{};
+};
 
 } // namespace raikiri::strategies
 ```
 
-### Compile your own strategy into strategyd
+It is an example, not a strategy to run with money: it buys on every fill and never sells. Attach it to one gateway, as
+below.
 
-<Steps>
+## 2. Register it
 
-<Step>
+Include the header in `libs/strategies/src/register.cpp` and register the type in `register_all`:
 
-Add a header under `libs/strategies/include/raikiri/strategies/`, for example `join_bid.hpp`, with a class derived
-from `strategy::Strategy`.
+```cpp
+strategy::register_type<JoinBid>(types, "join-bid");
+```
 
-</Step>
+Then rebuild: `cmake --build --preset dev-asan --target strategyd gatewayd`.
 
-<Step>
-
-Include it in `libs/strategies/src/register.cpp` and add a `strategy::register_type<JoinBid>(types, "join-bid")` call
-to `register_all(strategy::Factory&)`, counting it in the return value. A name that is already taken is not replaced:
-`register_type` returns `false`.
-
-</Step>
-
-<Step>
-
-Rebuild `strategyd`. The library is already on its link line.
+## 3. Run it on the simulated venue
 
 ```sh
-cmake --preset bench
-cmake --build --preset bench --target strategyd
+build/dev-asan/apps/gatewayd/gatewayd --venue=sim &
+build/dev-asan/apps/strategyd/strategyd --gateway=sim --strategy join-bid --duration 60
 ```
 
-</Step>
+The shipped risk limits allow orders up to 20 and one simulated BTC lot is worth about 50, so give `join-bid` its own
+entry in [`config/risk.yaml`](/docs/concepts/risk) first.
 
-<Step>
+For a real venue, start a [gateway with keys](/docs/guides/gateway), pass its name in `--gateway`, and declare the desk's
+capital. `--duration` defaults to 10 seconds.
 
-Add an entry for the strategy under `strategies:` in `config/risk.yaml` if the defaults row does not fit it. The key
-is the instance name or its id.
+## Callbacks
 
-</Step>
-
-</Steps>
-
-Two types are registered outside this library. `observer` is an empty strategy that places nothing, and `joe` is the
-order router, registered only when `--joe` is given (see [Order routing](/docs/concepts/routing)).
-
-## Run an instance
-
-```text
-strategyd [--gateway=<account>]... [--duration <sec>] [--strategy-id=<n>]
-          [--strategy <type>[:<id>[:<name>[:<config>]]]]... [--port <n>]
-          [--risk <path>] [--joe <strategy id>] [--seed-capital <dollars>]
-```
-
-`--strategy` takes up to four colon-separated parts.
-
-| Part | Default | Meaning |
-| :-- | :-- | :-- |
-| `type` | required | A registered type name. |
-| `id` | `--strategy-id` for the first instance (2 by default), then the previous instance's id plus one | The strategy id, 0 to 65535. Id 0 is the no-order sentinel and id 1 belongs to manual orders, so both are refused. |
-| `name` | the type | The instance's name in listings and the key `risk.yaml` is searched by first. |
-| `config` | empty | Everything after the third colon, further colons included. |
-
-```sh
-strategyd --gateway=sim --strategy demo-maker
-strategyd --gateway=sim --strategy demo-maker:7:maker-a --strategy observer:8
-```
-
-`--strategy` may be repeated. Two instances cannot share an id, because they would net into one position, and the
-registry holds at most 64 instances. With no `--strategy`, `strategyd` runs `demo-maker` when its only gateway is the
-simulated venue and `observer` otherwise. With no `--gateway` it attaches to `sim`.
-
-`strategyd` runs for `--duration` seconds, 10 by default, then stops every instance and prints its end-of-run report.
-
-On a real venue nothing is sent until the desk's capital is declared, see
-[Risk and limits](/docs/concepts/risk#desk-capital).
-
-### Verify
-
-`strategyd` logs one line naming the gateways it attached to and each running instance as `name#id (type)`. At exit
-the report lists every instance with its phase and the number of orders pulled at stop:
-
-```text title="format strings from apps/strategyd/main.cpp"
-strategies: {} stopped at exit
-  {name:<16}{type:<14}{phase:<10}orders-pulled={}
-```
-
-A spec that cannot be used ends the process with exit code 2 and one of `cannot read --strategy <spec>`,
-`--strategy <spec> refused — <detail>` or `--strategy <spec> would not start — <reason>` on stderr.
-
-## Lifecycle and control
-
-An instance has three phases and two transitions.
-
-| Phase | Meaning |
+| Callback | When |
 | :-- | :-- |
-| `created` | Constructed. Receives nothing and holds no orders. |
-| `running` | `on_start` has returned and events reach it. |
-| `stopped` | Terminal. A stopped instance is neither started nor stopped again. |
+| `on_start`, `on_stop` | the strategy starts or stops; after a stop its open orders are cancelled |
+| `on_bbo` | the best bid or ask changed; only the newest value is delivered |
+| `on_trade`, `on_funding` | a public trade, a funding update |
+| `on_order_event` | one of your orders was accepted, filled, cancelled or rejected |
+| `on_timer` | a timer set with `set_timer` came due; timers fire once |
 
-There is no pause. Starting a running instance is refused with `already running`, stopping one that never started
-with `not running`, and any move on a stopped one with
-`already stopped; a stopped strategy is neither started nor stopped again`.
+## Context
 
-A stop does not flatten. It cancels the instance's working orders and leaves its position as it is. When the process
-receives SIGINT or SIGTERM, or its duration ends, every running instance goes through the same stop.
-
-With `--port <n>`, `strategyd` serves a control surface on `127.0.0.1:<n>` with no authentication, polled by the same
-loop. `admind` forwards to it when started with `--upstream <name>=<port>`, see
-[the admin API reference](/docs/reference/admin-api).
-
-| Route | Does |
+| Call | Does |
 | :-- | :-- |
-| `GET /v1/strategy-types` | Lists registered type names, sorted. |
-| `GET /v1/strategies` | Lists instances with name, type, id, phase and when the phase began. |
-| `GET /v1/strategies/{id}` | One instance. |
-| `POST /v1/strategies` | Creates an instance from `type`, `strategy_id`, `name` and `config`. `strategy_id` is required here, a whole number from 2 to 65535. Answers 201. |
-| `POST /v1/strategies/{id}/start` | Moves `created` to `running`. |
-| `POST /v1/strategies/{id}/stop` | Stops it and reports `orders_cancelled`. |
+| `submit(order)` | sends an order; returns its id, or `Risk`, `Duplicate`, `VenueDown` or `Capacity` |
+| `cancel`, `cancel_all`, `amend` | act on your own orders |
+| `set_target(target)` | declares the position to hold; the difference goes out as a market order |
+| `bbo`, `instrument`, `position`, `unrealized` | read the latest state |
 
-An unknown id answers 404. A lifecycle refusal answers 409 with the text above.
-
-## Caveats
-
-- A callback runs on the only thread `strategyd` has. Network calls, disk waits and long computations in a callback
-  delay every other strategy, the risk desk's periodic work and the control port.
-- `RejectReason::Risk` does not say which limit refused. The log line
-  `strategyd: risk refused coid=… on … — …` and the `order.refused` audit entry do.
-- `set_target` sends a market IOC order. It is not a way to work a large position change; use the router for that.
-- BBO delivery is latest-value. A strategy that needs every book change cannot get it from `on_bbo`.
-- `priority_e8` is copied onto the order command; what a venue does with it is the adapter's business and is not
-  described here.
-- A stopped instance cannot be restarted. Create a new instance under a new id.
-
-## Related
-
-- [Risk and limits](/docs/concepts/risk)
-- [Simulate and replay](/docs/guides/simulation)
-- [Life of an order](/docs/concepts/order-path)
-- [Command-line reference](/docs/reference/cli)
+The full interface is
+[`strategy.hpp`](https://github.com/TeachPenguinsFly/raikiri/blob/master/libs/strategy/include/raikiri/strategy/strategy.hpp),
+and [`demo_maker.hpp`](https://github.com/TeachPenguinsFly/raikiri/blob/master/libs/strategies/include/raikiri/strategies/demo_maker.hpp)
+quotes both sides.

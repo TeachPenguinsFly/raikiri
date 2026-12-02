@@ -1,1 +1,1 @@
-{"title": "Guides", "pages": ["gateway", "strategy", "client-api", "python-sdk", "cpp-sdk", "simulation", "options", "rate-limits", "add-venue"]}
+{"title": "Build", "pages": ["strategy", "client-api", "gateway", "add-venue"]}
