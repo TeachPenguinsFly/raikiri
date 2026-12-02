@@ -6,6 +6,7 @@ description: Where each part of raikiri lives in the repository.
 ```txt
 raikiri/
 ├── apps/            the programs: gatewayd, strategyd, admind, apid, persisterd, candled, refd, replay, launcher
+│                    and the checkers auditcheck, symbolaudit, optcompare, reftop
 ├── libs/
 │   ├── shm/         shared-memory segments, seqlock tables and rings
 │   ├── venues/      one adapter per exchange (43 + a simulated venue)
@@ -23,7 +24,7 @@ raikiri/
 ├── frontend/        the terminal: React, Vite, Tailwind
 ├── bench/           benchmarks (make bench)
 ├── tests/           unit and integration tests
-├── config/          venues.yaml: rate limits per venue
+├── config/          venues.yaml (rate limits per venue), risk.yaml, database.yaml, an example client key file
 ├── sql/migrations/  PostgreSQL schema
 └── deploy/          Linux build in Docker and systemd units
 ```

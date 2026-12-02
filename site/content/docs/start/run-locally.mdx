@@ -17,7 +17,7 @@ PostgreSQL copiers.
 | `candled` | `make dup` | 1 | none | One-minute candles, backfilled from venue history |
 | PostgreSQL | `make db-up` | 1 | `localhost:5432` | Docker `postgres:16`, database `raikiri` |
 | `strategyd` | you | per strategy set | `--port` | Runs strategies and the risk gate |
-| `apid` | you | 1 | its own port | Signed client API for other machines |
+| `apid` | you | 1 | `--port`, 8900 by default | Signed client API for other machines |
 
 ## Files
 

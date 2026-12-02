@@ -15,7 +15,7 @@ needed for market data.
 | CMake | 3.28 or newer |
 | Ninja | any recent |
 | Conan | 2.x |
-| Node.js | 20 or newer, for the terminal |
+| Node.js | 22 or newer, for the terminal |
 | Docker | optional, for PostgreSQL and chart history |
 
 <Tabs items={["macOS", "Ubuntu 24.04"]}>
@@ -27,8 +27,10 @@ brew install cmake ninja conan node
 </Tab>
 <Tab value="Ubuntu 24.04">
 ```sh
-sudo apt install -y g++-14 cmake ninja-build python3-pip nodejs npm
+sudo apt install -y g++-14 cmake ninja-build pipx
 pipx install conan
+curl -fsSL https://deb.nodesource.com/setup_22.x | sudo bash -   # Ubuntu's own nodejs is 18
+sudo apt install -y nodejs
 ```
 </Tab>
 </Tabs>

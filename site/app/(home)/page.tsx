@@ -91,7 +91,7 @@ export default function HomePage() {
         <div>
           <p className="mb-5 inline-flex items-center gap-2 rounded-full bg-surface2 px-3 py-1 font-mono text-xs text-neutral2">
             <span className="size-1.5 rounded-full bg-rk-green" />
-            v0.1.0-beta.1 · LGPL-3.0 · C++23
+            v0.1.0 · LGPL-3.0 · C++23
           </p>
           <h1 className="text-[40px] font-book leading-[1.05] tracking-[-0.02em] text-balance sm:text-[52px]">
             Trading infrastructure for 43 crypto venues

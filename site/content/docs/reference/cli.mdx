@@ -1,6 +1,6 @@
 ---
 title: Command line
-description: Flags of gatewayd, strategyd, admind and replay.
+description: Flags of gatewayd, strategyd, admind, apid, persisterd, candled, refd and replay.
 ---
 
 Every binary prints its version with `--version` and its usage with `--help`.
@@ -38,6 +38,44 @@ strategyd [--gateway=<account>]... [--duration <sec>] [--strategy-id=<n>]
 admind [--address 127.0.0.1] [--port 8787] [--stream-port 8788]
        [--upstream <name>=<port>]... [--dsn <postgres-dsn>]
        [--stream-secret env:NAME|file:PATH|exec:CMD] [--audit-dir <dir>]
+       [--asset-marks <marks.json>] [--asset-cache <dir>]
+       [--asset-profiles <https-url>] [--asset-coin-images <https-url>] [--asset-stock-images <https-url>]
+```
+
+## apid
+
+```txt
+apid --keys <file> --state-dir <dir>
+     [--address 127.0.0.1] [--port 8900] [--workers 4]
+     [--admin-host 127.0.0.1] [--admin-port 8787] [--admin-stream-port 8788]
+     [--skew-ms 5000] [--trust-proxy <cidr>]... [--audit <dir>] [--plaintext-ok]
+apid --new-secret
+```
+
+`SIGHUP` reloads the key file. `apid` speaks plain HTTP: put a TLS terminator in front of it. It binds an address other
+than loopback only with `--plaintext-ok`.
+
+## persisterd
+
+```txt
+persisterd --dir <journal-dir> [--prefix journal] [--name <cursor-key>]
+           [--dsn <postgres-dsn>] [--flush-ms 50] [--batch-rows 5000]
+           [--migrate <sql-file>] [--once]
+```
+
+## candled
+
+```txt
+candled [--dsn <postgres-dsn>] [--keep-days 30] [--keep-metric-days 30]
+        [--backfill-hours 24] [--funding-days 30] [--deep-days 30] [--deep-top 300]
+```
+
+## refd
+
+```txt
+refd [--period-ms 500] [--coins BTC,ETH,SOL,XRP,DOGE,HYPE,BNB] [--top 20]
+     [--min-sources 3] [--outlier-bp 200] [--max-spread-bp 50] [--weighting volume|liquidity]
+     [--duration <seconds>]
 ```
 
 ## replay
