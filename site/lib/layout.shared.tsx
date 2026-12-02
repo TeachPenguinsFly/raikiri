@@ -14,10 +14,5 @@ export function baseOptions(): BaseLayoutProps {
   return {
     nav: { title: <Wordmark />, url: '/' },
     githubUrl: repoUrl,
-    links: [
-      { text: 'Docs', url: '/docs', active: 'nested-url' },
-      { text: 'Benchmarks', url: '/docs/performance/benchmarks' },
-      { text: 'Pro', url: '/docs/pro', active: 'nested-url' },
-    ],
   };
 }

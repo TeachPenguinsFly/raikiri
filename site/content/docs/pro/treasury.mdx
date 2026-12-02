@@ -24,7 +24,7 @@ Every transaction is checked before it is signed. A per-chain policy sets:
 A chain missing from the policy signs nothing. Keys are loaded from a secret store, held in locked memory and never
 written to disk or logs. Transactions run as a dry run unless broadcasting is turned on explicitly.
 
-## Rebalancing between accounts <Badge>in development</Badge>
+## Rebalancing between accounts (in development)
 
 A target balance or range per account. When an account leaves its range, the treasury moves funds between exchanges
 and wallets through the guarded transfer path above.

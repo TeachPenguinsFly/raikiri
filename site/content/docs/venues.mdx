@@ -7,27 +7,6 @@ description: Every venue raikiri connects to, its markets, and how orders and fi
 43 venues. Spot on 29, perpetual futures on 40, dated futures on 1 and options on 6. Order entry on 24 of them,
 over the venue's WebSocket trade API on 8.
 
-<BarChart
-  title="Venue coverage"
-  note="Number of venues"
-  unit=""
-  rows={[
-    { label: 'Perpetual', value: 40 },
-    { label: 'Spot', value: 29 },
-    { label: 'Order entry', value: 24, detail: '8 of them over WebSocket' },
-    { label: 'Options', value: 6 },
-    { label: 'Dated futures', value: 1 },
-  ]}
-/>
-
-## Trading and market data
-
-<Venues filter="trading" />
-
-## Market data only
-
-<Venues filter="data" />
-
 ## What each venue supports
 
 Generated from `libs/exec/src/caps.cpp` by `scripts/venue_table.py`.
