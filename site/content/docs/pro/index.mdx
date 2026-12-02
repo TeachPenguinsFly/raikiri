@@ -1,19 +1,60 @@
 ---
 title: raikiri Pro
-description: The private edition of raikiri and what it adds to the open framework.
+description: The private edition of raikiri, for desks that trade several accounts, quote clients or work prediction markets.
 ---
 
-raikiri Pro is a private edition of raikiri, deployed per client. It adds execution across accounts, an RFQ engine,
-treasury, prediction-market trading and backtesting to the open framework.
+raikiri Pro is the private edition of raikiri, deployed for one client at a time. It runs on the open framework
+described in the rest of this documentation, with the same gateways, risk gate and journals, and adds the parts a
+trading desk needs around them: execution across accounts, a client quoting engine, treasury, prediction-market
+trading and research tools. We trade our own capital on the same stack.
 
-| Module | Page |
-| :-- | :-- |
-| Smart order routing across accounts, TWAP, VWAP, bracket, OCO, reduce-only | [Execution and routing](/docs/pro/execution) |
-| Firm quotes to clients from live books, automatic hedging | [RFQ and OTC desk](/docs/pro/rfq-otc) |
-| Balances across exchanges and EVM wallets, guarded transfers | [Treasury and rebalancing](/docs/pro/treasury) |
-| Six prediction-market venues, cross-venue event matching | [Prediction markets](/docs/pro/prediction-markets) |
-| Strategy runtime, Python backtester, paper trading | [Strategies and backtesting](/docs/pro/strategies) |
-| Hosting, monitoring, alerts, releases | [Deployment and support](/docs/pro/deployment) |
+## Who it is for
+
+- A fund or proprietary desk that trades the same instruments on several venues and several accounts and wants one
+  order path, one risk view and one record of what happened.
+- An OTC desk that quotes clients and hedges on exchanges.
+- A firm entering prediction markets that needs the venues connected and the same event matched across them.
+- A team that wants this run for them, in their own cloud account or ours.
+
+## What it adds
+
+### Execution across accounts
+
+A parent order is split across venues by price after each venue's fee, and across several accounts on one venue,
+each with its own limits. TWAP, VWAP, bracket, OCO and reduce-only orders can be paused, resumed and cancelled, and
+report progress while they work. A paired order sends two legs on different venues and closes the filled leg at once
+if the other is refused. The ticket shows average price, fees and price impact before anything is sent.
+
+### RFQ and OTC desk
+
+The desk quotes a client a firm price built from the live books of every connected venue: what the size would cost
+to hedge, plus a spread set per client tier and size, leaning against the desk's current position. If the client
+accepts within the quote's lifetime, the desk fills them and hedges as a routed order. Clients connect with their own
+API keys, and every quote, acceptance and fill is recorded.
+
+### Treasury
+
+Balances, margin and positions from every exchange account and on-chain wallet in one view, in dollars. Transfers
+are checked against a written policy before they are signed: which contracts may be called, which addresses may
+receive funds, the largest amount and fee. Automatic rebalancing between accounts is in development.
+
+### Prediction markets
+
+Polymarket, Novig, Kalshi, Hyperliquid's outcome markets, Limitless and Myriad on one board. The same game or event
+is matched across venues, so each outcome shows every venue's price side by side. Orders go through a desk process
+per venue that writes each order to disk before sending it, caps every order and every day, and cancels resting
+orders if it goes away. Postponed and cancelled games are flagged from the venues' feeds and a second public source.
+
+### Research and backtesting
+
+A Python backtester over recorded one-minute history with fees, slippage and liquidation, and paper trading on live
+prices with simulated fills. History is recorded from the same feeds the strategies trade on.
+
+### Deployment and support
+
+Gateways run close to each venue and a hub holds the database, the web desk and the login. Each machine keeps its own
+journals, kill switch and alerts, and keeps running if its link to the hub drops. Health checks, dashboards and
+Telegram alerts come with the deployment. Keys stay on the machine that signs with them.
 
 ## Open framework and Pro
 
@@ -22,13 +63,12 @@ treasury, prediction-market trading and backtesting to the open framework.
 | 43 crypto venues, market data and order entry | ✓ | ✓ |
 | Shared-memory transport, risk gate, journals | ✓ | ✓ |
 | Web terminal, admin and client APIs, SDKs | ✓ | ✓ |
-| Smart order routing, TWAP, VWAP | ✓ | ✓ |
-| Routing across several accounts, bracket and OCO, execution ticket | | ✓ |
-| RFQ engine and OTC client desk | | ✓ |
-| Treasury: CEX accounts and on-chain wallets, guarded transfers | | ✓ |
-| Automatic rebalancing between accounts (in development) | | ✓ |
+| Order routing and execution algorithms on one account | ✓ | ✓ |
+| Routing across accounts, paired orders, the execution ticket | | ✓ |
+| RFQ engine and client desk | | ✓ |
+| Treasury across exchanges and wallets, guarded transfers | | ✓ |
 | Prediction markets: six venues, event matching, order desks | | ✓ |
-| Backtesting engine, research recording, paper trading | | ✓ |
+| Backtester, recorded history, paper trading | | ✓ |
 | Managed deployment, monitoring, alerts | | ✓ |
 
 ## Access
