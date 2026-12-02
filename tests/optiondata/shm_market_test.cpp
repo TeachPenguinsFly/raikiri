@@ -14,7 +14,8 @@ using namespace raikiri::optiondata;
 
 namespace {
 
-constexpr UnixNanos k_expiry{1'796'198'400'000'000'000ULL};
+// 2100-01-01 08:00 UTC: an expiry in the past drops out of the listings
+constexpr UnixNanos k_expiry{4'102'473'600'000'000'000ULL};
 
 std::string segment_dir() {
     return "/tmp/raikiri-optiondata-" + std::to_string(::getpid());

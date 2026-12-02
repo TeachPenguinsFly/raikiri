@@ -1318,7 +1318,7 @@ int main(int argc, char** argv) {
     // when the plan is larger than the venue lets us hold, every market takes its touch before any takes a second
     // channel: handing each market all its channels in turn left half of hyperliquid's and bitget spot's unpriced,
     // btc among them (2026-11-27). A plan that fits keeps each market's channels together as before
-    const auto limits = net::process_ws_limits();
+    const auto& limits = net::process_ws_limits();
     const std::size_t room = limits.channels != 0 ? limits.channels
                              : limits.streams_per_socket != 0 && limits.sockets != 0
                                  ? limits.streams_per_socket * limits.sockets
