@@ -1,12 +1,18 @@
 ---
 title: raikiri Pro
-description: The private edition of raikiri, for desks that trade several accounts, quote clients or work prediction markets.
+description: The managed edition of raikiri, run by TPF Labs on our infrastructure for desks that trade several accounts, quote clients or work prediction markets.
 ---
 
-raikiri Pro is the private edition of raikiri, deployed for one client at a time. It runs on the open framework
-described in the rest of this documentation, with the same gateways, risk gate and journals, and adds the parts a
-trading desk needs around them: execution across accounts, a client quoting engine, treasury, prediction-market
-trading and research tools. We trade our own capital on the same stack.
+<Callout type="info" title="Managed by TPF Labs, not self-hosted">
+raikiri Pro is not something you download and run. TPF Labs deploys and operates it on our own infrastructure, as a
+separate deployment for each client, and your team uses it from the browser and the APIs. It has
+[its own documentation](https://tpf-labs.com/developers/raikiri-pro/). The rest of this site documents the open framework only.
+</Callout>
+
+raikiri Pro is the managed edition of raikiri. It runs on the open framework described in the rest of this
+documentation, with the same gateways, risk gate and journals, and adds the parts a trading desk needs around them:
+execution across accounts, a client quoting engine, treasury, prediction-market trading and research tools. We trade
+our own capital on the same stack.
 
 ## Who it is for
 
@@ -14,7 +20,7 @@ trading and research tools. We trade our own capital on the same stack.
   order path, one risk view and one record of what happened.
 - An OTC desk that quotes clients and hedges on exchanges.
 - A firm entering prediction markets that needs the venues connected and the same event matched across them.
-- A team that wants this run for them, in their own cloud account or ours.
+- A team that wants all of this run for them, without operating servers or exchange connections themselves.
 
 ## What it adds
 
@@ -50,27 +56,38 @@ orders if it goes away. Postponed and cancelled games are flagged from the venue
 A Python backtester over recorded one-minute history with fees, slippage and liquidation, and paper trading on live
 prices with simulated fills. History is recorded from the same feeds the strategies trade on.
 
-### Deployment and support
+### Managed deployment and support
 
-Gateways run close to each venue and a hub holds the database, the web desk and the login. Each machine keeps its own
-journals, kill switch and alerts, and keeps running if its link to the hub drops. Health checks, dashboards and
-Telegram alerts come with the deployment. Keys stay on the machine that signs with them.
+We run each client's deployment on our infrastructure: gateways close to each venue, a hub with the database, the web
+desk and the login, and our monitoring on all of it. Each client's deployment is separate from every other client's.
+Trading runs on the client's own exchange accounts. We ask for trade-only keys, and each key stays on the
+machine of that deployment that signs with it; we never hold client funds. Health checks, dashboards and Telegram alerts come with it, and updates are
+rolled out by us.
 
 ## Open framework and Pro
 
-| | Open (LGPL-3.0) | Pro |
+| | Open (LGPL-3.0), self-hosted | Pro, managed by TPF Labs |
 | :-- | :-: | :-: |
-| 43 crypto venues, market data and order entry | ✓ | ✓ |
+| Market data from 43 crypto venues | ✓ | ✓ |
+| Strategies on a simulated venue (paper trading) | ✓ | ✓ |
 | Shared-memory transport, risk gate, journals | ✓ | ✓ |
 | Web terminal, admin and client APIs, SDKs | ✓ | ✓ |
-| Order routing and execution algorithms on one account | ✓ | ✓ |
+| Live order entry on exchanges | | ✓ |
+| Order routing and execution algorithms | | ✓ |
 | Routing across accounts, paired orders, the execution ticket | | ✓ |
 | RFQ engine and client desk | | ✓ |
 | Treasury across exchanges and wallets, guarded transfers | | ✓ |
 | Prediction markets: six venues, event matching, order desks | | ✓ |
-| Backtester, recorded history, paper trading | | ✓ |
-| Managed deployment, monitoring, alerts | | ✓ |
+| Backtester and recorded history | | ✓ |
+| Run by TPF Labs on our infrastructure, monitoring, alerts | | ✓ |
 
-## Access
+Live order entry and routing are offered and supported only in Pro. The public repository still contains the
+order-entry source under the LGPL, but we do not support running it against live exchanges outside a Pro deployment.
 
-Pro is not public. To discuss a deployment, [contact us](https://github.com/TeachPenguinsFly).
+## Documentation and access
+
+Pro is not available for self-hosting. [Its documentation](https://tpf-labs.com/developers/raikiri-pro/) covers the desk, the RFQ engine, treasury,
+prediction markets and the client APIs.
+
+To discuss a deployment, write to [contact@tpf-labs.com](mailto:contact@tpf-labs.com) or use the form at
+[tpf-labs.com](https://tpf-labs.com/#contact).
