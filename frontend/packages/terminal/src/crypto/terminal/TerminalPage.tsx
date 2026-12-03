@@ -82,7 +82,7 @@ function Desk({ ticket, account }: DeskSlots) {
               ? 'min-[1100px]:grid-cols-[minmax(0,1fr)_380px_320px]'
               : 'min-[1100px]:grid-cols-[minmax(0,1fr)_380px]',
             // the second row takes what a ticket taller than the chart leaves over
-            held && 'min-[1100px]:grid-rows-[auto_minmax(260px,1fr)]',
+            held && 'min-[1100px]:min-h-full min-[1100px]:grid-rows-[auto_minmax(260px,1fr)]',
           )}
         >
           <section className={cn(k_block, 'h-[60vh] min-h-[480px] min-[1100px]:col-start-1 min-[1100px]:row-start-1')}>
@@ -100,9 +100,12 @@ function Desk({ ticket, account }: DeskSlots) {
           </section>
           {held && (
             <section
-              className={cn(k_block, 'min-h-[260px] min-[1100px]:col-span-2 min-[1100px]:col-start-1 min-[1100px]:row-start-2')}
+              className={cn(k_block, 'relative min-h-[260px] min-[1100px]:col-span-2 min-[1100px]:col-start-1 min-[1100px]:row-start-2')}
             >
-              <AccountBlock tabs={account} />
+              {/* out of the flow on a wide screen: a long table scrolls inside its block, it does not push the ticket's button off */}
+              <div className="h-full min-[1100px]:absolute min-[1100px]:inset-0">
+                <AccountBlock tabs={account} />
+              </div>
             </section>
           )}
         </div>

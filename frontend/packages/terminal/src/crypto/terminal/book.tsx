@@ -25,6 +25,8 @@ type Unit = "base" | "usd";
 
 const k_stale_ns = 10e9;
 const k_rows = 40;
+// venues marked beside a price before the rest become a count
+const k_dots = 4;
 const k_saved = "raikiri.book.view";
 
 const k_saved_steps = 120;
@@ -338,6 +340,7 @@ const Row = memo(function Row({
   onPick,
 }: RowProps) {
   const up = side === "bids";
+  const at = parts === undefined ? [] : legs.filter((l) => parts[l.venue] !== undefined);
   return (
     <div
       role="button"
@@ -389,16 +392,18 @@ const Row = memo(function Row({
         )}
       >
         {px(price, places)}
-        {parts !== undefined &&
-          legs.map((leg) =>
-            parts[leg.venue] === undefined ? null : (
-              <span
-                key={leg.venue}
-                className="size-1 rounded-full"
-                style={{ background: venueColor(leg.venue) }}
-              />
-            ),
-          )}
+        {at.slice(0, k_dots).map((leg) => (
+          <span
+            key={leg.venue}
+            className="size-1 shrink-0 rounded-full"
+            style={{ background: venueColor(leg.venue) }}
+          />
+        ))}
+        {at.length > k_dots && (
+          <span className="text-2xs font-normal text-fg-dim">
+            +{at.length - k_dots}
+          </span>
+        )}
       </span>
       <span
         className={cn(
