@@ -31,8 +31,8 @@
 ## What it does
 
 - Market data for 43 crypto venues through one interface.
-- Strategies run locally on paper, against a simulated exchange. Live execution is offered and supported only in
-  [raikiri Pro](https://teachpenguinsfly.github.io/raikiri/docs/pro/).
+- Strategies run locally on paper, against a simulated exchange. Live execution is in
+  [raikiri Pro](https://docs.tpf-labs.com), the private version installed on your own servers.
 - A web terminal: one chart with every venue's price, quotes side by side, single or merged order books.
 - One market list across spot, perpetuals and options.
 - Candle history from one minute to one day, kept in PostgreSQL.
