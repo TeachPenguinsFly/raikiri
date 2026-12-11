@@ -1,9 +1,10 @@
 # raikiri (Python)
 
-The client for raikiri's trading API. It needs Python 3.10 or newer, `httpx` and `websockets`.
+The client for [raikiri](https://github.com/TeachPenguinsFly/raikiri)'s trading API: market data, orders and streams
+across 43 crypto exchanges through one running raikiri. It needs Python 3.10 or newer, `httpx` and `websockets`.
 
 ```sh
-uv add ./sdk/python     # or: pip install ./sdk/python
+pip install raikiri     # or, from a checkout: uv add ./sdk/python
 ```
 
 ```python
@@ -15,7 +16,7 @@ order = client.orders.limit(btc, "buy", "0.001", "60000")
 print(client.orders.get(order.id).status)
 ```
 
-With no URL it talks to `http://127.0.0.1:8900`, where `examples/paper/paper.py` runs a paper deployment. `AsyncClient`
+With no URL it talks to `http://127.0.0.1:8900`, where [`examples/paper/paper.py`](https://github.com/TeachPenguinsFly/raikiri/blob/master/examples/paper/paper.py) runs a paper deployment. `AsyncClient`
 is the same with `await`.
 
 ## Numbers

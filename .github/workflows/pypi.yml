@@ -1,0 +1,38 @@
+name: pypi
+
+# publishes sdk/python to PyPI as "raikiri" when a tag sdk-python-v<version> is pushed or by hand; PyPI trusts this
+# workflow and its "pypi" environment, so no token is stored
+on:
+  push:
+    tags: ["sdk-python-v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: pypi
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: astral-sh/setup-uv@v5
+
+      - name: Build
+        working-directory: sdk/python
+        run: uv build --out-dir dist
+
+      - name: Version matches the tag
+        if: startsWith(github.ref, 'refs/tags/')
+        working-directory: sdk/python
+        run: |
+          want="${GITHUB_REF_NAME#sdk-python-v}"
+          ls dist | grep -q "raikiri-${want}-py3-none-any.whl" || { echo "pyproject version is not ${want}"; exit 1; }
+
+      - uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          packages-dir: sdk/python/dist
